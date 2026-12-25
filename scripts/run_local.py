@@ -1,12 +1,12 @@
 """Start everything on your computer: a mock TMS and the app, connected to each other.
 
     python scripts/run_local.py          a nervous TMS: 10 % errors, 20 % lost answers
-    python scripts/run_local.py --demo   the same every time, for a demo or a recording: a fresh database, no random
-                                         errors, and only the first write for parcel DLV100012 loses its answer.
+    python scripts/run_local.py --demo   the same every time, for a demo or a recording: no random errors, and only
+                                         parcel DLV100012 never gets an answer to a write.
                                          Scripted customers answer the first twelve chats. Wait for "Ready"
 
-Then open http://127.0.0.1:8000/console. Stop with Ctrl+C. To use the real sandbox instead, put
-TMS_BASE_URL and TMS_API_KEY in .env and run    uvicorn app.main:app --port 8000
+Every start begins with an empty database, like the mock TMS. Then open http://127.0.0.1:8000/console. Stop with Ctrl+C.
+To use the real sandbox instead, put TMS_API_KEY in .env and run    uvicorn app.main:app --port 8000
 """
 import os
 import socket
@@ -45,10 +45,10 @@ def main():
         raise SystemExit("Port 8000 or 9000 is in use. Is an older run still open? Stop it with Ctrl+C and try again.")
     env = {**os.environ, "TMS_BASE_URL": "http://127.0.0.1:9000", "TMS_API_KEY": "sk_local", "EVAL_HOOKS_ENABLED": "true",
            "POLL_ENABLED": "true", "POLL_MAX_TOTAL": str(CHATS), "PUBLIC_BASE_URL": URL, "DAY_STARTS_AT": "0", "DAY_ENDS_AT": "24",
-           "DATABASE_URL": f"sqlite:///./{'demo' if demo else 'local'}.db"}
+           "DATABASE_URL": "sqlite:///./local.db"}
+    (ROOT / "local.db").unlink(missing_ok=True)
     if demo:
         env.update(MOCK_ERROR_RATE="0", MOCK_LOST_RESPONSE_RATE="0", MOCK_LOSE_ANSWER_FOR="DLV100012")
-        (ROOT / "demo.db").unlink(missing_ok=True)
     else:
         env.update(MOCK_ERROR_RATE="0.1", MOCK_LOST_RESPONSE_RATE="0.2")
     servers = [subprocess.Popen([sys.executable, "-m", "uvicorn", app, "--port", port, "--log-level", "warning"], cwd=ROOT, env=env)

@@ -1,4 +1,4 @@
-"""Per-brand configuration (G2): tone, allowed actions, languages, reschedule window."""
+"""Per-brand configuration (G2): tone, allowed actions, languages."""
 import json
 import os
 
@@ -14,7 +14,6 @@ DEFAULT_CONFIG = {
     "languages": ["en", "hinglish", "hi", "ta"],
     "default_language": "en",
     "default_window": "evening",        # proposed when the customer leaves the time to us
-    "max_reschedule_days": 7,
     "voice_call": True,                 # call customers who answer neither the first message nor the reminder
 }
 

@@ -52,6 +52,12 @@ def test_model_fills_the_gap_and_sees_no_personal_data(app_client, tms_key, use)
         assert call.ok and call.cost_inr > 0
 
 
+def test_model_may_say_today(app_client, tms_key, use):
+    use('{"intent":"slot","date":"%s","window":"evening"}' % day(0))
+    chat(app_client, "DLV100004", tms_key, UNCLEAR, "yes")
+    assert writes(tms_key)[0]["body"]["date"] == day(0).isoformat()
+
+
 def test_model_is_not_asked_when_the_rules_are_enough(app_client, tms_key, use):
     fake = use("{}")
     chat(app_client, "DLV100004", tms_key, "tomorrow evening", "yes", "thanks", "STOP")

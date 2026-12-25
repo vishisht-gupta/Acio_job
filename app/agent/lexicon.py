@@ -26,7 +26,7 @@ OTHER_LETTERS = {
     "confirm": "कनफर्म கன்பார்ம்* கன்ஃபார்ம்*", "refund": "रीफंड रिफन्ड ரிஃபண்ட்* ரிபண்ட்*", "discount": "डिसकाउंट டிஸ்கௌண்ட்*", "cashback": "कैशबैक கேஷ்பேக்*", "offer": "ऑफर ஆஃபர்* ஆபர்*", "coupon": "कूपन கூப்பன்*",
     "payment": "பேமெண்ட்* பேமென்ட்*", "customer": "कस्टमर கஸ்டமர்*", "care": "केयर கேர்*", "manager": "मैनेजर மேனேஜர்*", "supervisor": "सुपरवाइजर சூப்பர்வைசர்*",
     "wife": "वाइफ वाईफ வைஃப்* வைப்*", "husband": "हस्बैंड हसबैंड हज़बैंड ஹஸ்பெண்ட்* ஹஸ்பண்ட்*", "brother": "ब्रदर ப்ரதர்* பிரதர்*", "sister": "सिस्टर சிஸ்டர்*", "mother": "मदर மதர்*", "father": "फादर ஃபாதர்* பாதர்*", "friend": "फ्रेंड फ्रैंड ஃப்ரெண்ட்* பிரெண்ட்*",
-    "lunch": "लंच லஞ்ச்*", "office": "ஆபீஸ்* ஆஃபீஸ்* ஆபிஸ்* ஆஃபிஸ்*", "meeting": "மீட்டிங்*",
+    "lunch": "लंच லஞ்ச்* லன்ச்*", "office": "ஆபீஸ்* ஆஃபீஸ்* ஆபிஸ்* ஆஃபிஸ்*", "meeting": "மீட்டிங்*",
     "एड्रेस": "अड्रेस ऐड्रेस एडरेस एड्रैस", "அட்ரஸ்": "அட்ரெஸ்* அட்ரஸ்ஸ*",
 }
 
@@ -78,7 +78,7 @@ WILL_SEND = ["will send it", "will send you", "will send the", "will send my", "
              "भेजता हूँ", "भेजता हूं", "भेजती हूँ", "भेजती हूं", "भेजूंगा", "भेजूँगा", "भेज दूंगा", "भेज दूँगा", "anuppuren", "anupuren", "anuppren", "anupren", "அனுப்புறேன்*", "அனுப்பறேன்*", "அனுப்புகிறேன்*", "அனுப்புவேன்*"]
 # A question, or "go on, speak", but no answer: "yes what do you want", "haan boliye"
 ASKING = """what what's whats why who who's whom whose which when where how kya kyu kyun kyon kaun kon kab kahan kaha kaise kitna kitne kitni kaunsa konsa bolo boliye bol kahiye bataiye batao
-क्या क्यों कौन कब कहाँ कहां कैसे कितना कितने कितनी बोलो बोलिए बोलिये बताइए बताओ कहिए enna yaaru yen edhukku epdi eppadi evlo eppo enga sollunga
+kaisa kaisi क्या क्यों कौन कब कहाँ कहां कैसे कैसा कैसी कितना कितने कितनी बोलो बोलिए बोलिये बताइए बताओ कहिए enna yaaru yen edhukku epdi eppadi evlo eppo enga sollunga
 என்ன யார் யாரு* ஏன் எதுக்கு* எப்படி* எவ்வளவு* எவ்ளோ* எப்போ* எங்க* சொல்லுங்க*""".split() + ["tell me", "bata do", "speaking", "bol raha", "bol rahi", "बता दो"]
 ASKS_FIRST = set("is are am do does did can could will would should shall has have was were isn't aren't".split())  # "is this correct", "should I say yes"
 # May stand next to a weak yes, or before a strong one: "that's fine with me, thanks", "hmm ok"
@@ -107,6 +107,7 @@ CLAUSE_BREAK = ["but", "lekin", "magar", "लेकिन", "मगर", "ஆன
 BUT = ["but", "lekin", "magar", "par", "pr", "लेकिन", "मगर", "पर", "ஆனால்*", "ஆனா", "aana"]  # right after a yes
 # with these, "kal" / "कल" means yesterday, not tomorrow
 PAST = """tha thi aaya aya aayi gaya gayi था थी थे आया आई गया गई""".split()
+SAID = set("kaha bola bataya likha कहा बोला बताया लिखा".split())
 YESTERDAY = """yesterday nethu netru நேற்று* நேத்து*""".split()
 
 # ---------------------------------------------------------------- days
@@ -149,7 +150,7 @@ NUMBER_WORDS = {  # for "in two days" and for "gyarah baje"
     12: "twelve barah baarah बारह pannendu பன்னிரண்டு பன்னெண்டு",
 }
 DAY_UNIT = "day days din दिन naal நாள் நாளில் நாட்கள்*".split()
-LATER = "baad later बाद kazhichu kalichu kazhithu apram கழித்து* கழிச்சு* பிறகு அப்புறம்*".split()
+LATER = "baad later hence बाद kazhichu kalichu kazhithu apram கழித்து* கழிச்சு* பிறகு அப்புறம்*".split() + ["from now", "from today"]
 DATE_WORD = "tarikh tareekh tarik taarikh date तारीख तारीख़ தேதி* thethi thedhi".split()
 ANY_DAY = ["any day", "anyday", "as soon as possible", "asap", "earliest", "soonest", "whichever day", "koi bhi din", "kisi bhi din", "jitni jaldi",
            "jaldi se jaldi", "jaldi", "जल्दी", "कोई भी दिन", "किसी भी दिन", "seekiram", "சீக்கிரம்*", "எந்த நாளும்*", "எந்த நாள்*"]
@@ -157,6 +158,7 @@ ANY_DAY = ["any day", "anyday", "as soon as possible", "asap", "earliest", "soon
 AFTER_FIRST, UNTIL_FIRST, BEFORE_FIRST = {"after", "post"}, {"till", "until", "til", "upto"}, {"before", "by"}
 AFTER_LAST = ["ke baad", "k baad", "के बाद", "ku apram", "ku aprom", "kku apram", "ku piragu", "பிறகு*", "அப்புறம்*", "பின்*", "மேல்*"]
 UNTIL_LAST = ["tak", "तक", "varai", "varaikkum", "varaikum", "வரை*"]
+BETWEEN = ("ke beech", "k beech", "ke bich", "ke bech", "के बीच", "க்குள்", "க்கு இடையில்", "க்கு நடுவில்")  # "12 se 2 ke beech"
 BEFORE_LAST = ["se pehle", "se pahle", "ke pehle", "से पहले", "munnadi", "முன்*"]
 AFTER_THAT = ["after that", "uske baad", "us ke baad", "उसके बाद", "adhukku apram", "adhukku aprom", "அதுக்கு அப்புறம்*", "அதற்கு பிறகு*", "அதன் பிறகு*"]
 
@@ -184,16 +186,18 @@ ANY_SHORT = ["any", "anything", "koi bhi", "kuch bhi", "कोई भी", "ஏ�
 # ---------------------------------------------------------------- what the customer wants
 STOP = ["stop", "stopp", "unsubscribe", "opt out", "optout", "band karo", "band kar do", "band kijiye", "स्टॉप", "बंद करो", "बंद करें", "बंद कीजिए", "ஸ்டாப்*", "நிறுத்து*"]  # only as a short command, see rules.py
 STOP_PHRASES = ["stop messaging", "stop sending", "stop texting", "stop messages", "stop spamming", "don't send me message*", "dont send me message*", "don't send message*", "dont send message*", "do not send message*", "don't send any message*", "no more messages", "no more message", "no more msg", "no more msgs", "no more texts",
-                "don't message", "dont message", "do not message", "don't contact", "dont contact", "do not contact", "leave me alone", "block me", "remove me", "remove my number", "delete my number", "don't disturb", "do not disturb", "contact mat kar*", "contact mat kijiye",
-                "pareshan mat karo", "परेशान मत करो", "तंग मत करो", "संपर्क न करें", "संपर्क मत*", "मैसेज न करें", "मैसेज न भेजें", "message mat karo", "message mat bhejo", "msg mat karo", "msg mat bhejo", "message band karo",
+                "don't message", "dont message", "do not message", "don't contact", "dont contact", "do not contact", "leave me alone", "block me", "remove me", "remove my number", "delete my number", "take me off", "from your list", "number hata*", "number delete kar*", "list se hata*", "नंबर हटा*", "नंबर डिलीट*", "लिस्ट से हटा*", "நம்பரை நீக்*", "contact mat kar*", "contact mat kijiye",
+                "संपर्क न करें", "संपर्क मत*", "मैसेज न करें", "मैसेज न भेजें", "message mat karo", "message mat bhejo", "msg mat karo", "msg mat bhejo", "message band karo",
                 "message band", "msg band", "spam band", "मैसेज मत", "मैसेज बंद", "मेसेज मत", "मेसेज बंद", "संदेश मत", "message vendam", "message anuppadheenga",
-                "message pannadheenga", "மெசேஜ் வேண்டாம்*", "மெசேஜ் அனுப்பாதீங்க*", "மெசேஜ் அனுப்பாதீர்கள்*", "செய்தி அனுப்பாதீர்கள்*", "நிறுத்துங்கள்*", "நிறுத்துங்க*", "தொந்தரவு*", "தொல்லை*", "தொடர்பு கொள்ள வேண்டாம்*"]
+                "message pannadheenga", "மெசேஜ் வேண்டாம்*", "மெசேஜ் அனுப்பாதீங்க*", "மெசேஜ் அனுப்பாதீர்கள்*", "செய்தி அனுப்பாதீர்கள்*", "நிறுத்துங்கள்*", "நிறுத்துங்க*", "தொடர்பு கொள்ள வேண்டாம்*"]
+DISTURB = ["don't disturb", "dont disturb", "do not disturb", "stop disturbing", "don't bother", "dont bother", "do not bother", "stop bothering", "pareshan mat kar*", "pareshaan mat kar*", "tang mat kar*",
+           "परेशान मत कर*", "परेशान न कर*", "तंग मत कर*", "thollai panna*", "தொந்தரவு*", "தொல்லை*"]  # a STOP, unless it comes with an insult: then we end politely
 # "don't call me" ends the chat too, unless the same message is about the delivery: "don't call, just come tomorrow"
 STOP_CALLS = ["stop calling", "don't call me", "dont call me", "do not call me", "never call", "call mat kar*", "phone mat kar*", "कॉल मत*", "फोन मत*", "call pannadheenga", "கால் பண்ணாதீங்க*"]
 # a word for "message" near a word for "stop" is a STOP too, however the sentence is built (rules.py)
 MESSAGE_WORD = """message messages messaging msg msgs sms text texts texting whatsapp notification notifications मैसेज मेसेज मैसेजेस संदेश सन्देश एसएमएस व्हाट्सएप
 மெசேஜ்* மெசேஜ* செய்தி* வாட்ஸ்அப்*""".split()
-STOP_WORD = """stop band bandh bund mat don't dont never quit बंद बन्द मत வேண்டாம்* வேணாம்* அனுப்பாத* நிறுத்த* பண்ணாத* vendam vendaam venda anuppadhinga anuppadheenga
+STOP_WORD = """stop band bandh bund mat quit बंद बन्द मत வேண்டாம்* வேணாம்* அனுப்பாத* நிறுத்த* பண்ணாத* vendam vendaam venda anuppadhinga anuppadheenga
 anupadhinga pannadhinga pannadheenga niruthunga""".split()
 NOT_STOP = ["bus stop", "metro stop", "tram stop", "auto stop", "don't stop", "dont stop", "do not stop", "last stop"]
 
@@ -216,7 +220,7 @@ COMING_BACK = ["wapas aa", "wapas aaya", "wapas aayi", "wapas aaye", "wapas aaun
 WHO_CANCELLED = ["who cancel*", "why cancel*", "why was it cancel*", "why is it cancel*", "kisne cancel*", "cancel kisne", "cancel kyu*", "kyu cancel*", "किसने कैंस*", "किसने रद्द*"]
 NOT_WANTED = ["wapas", "wapis", "vapas", "वापस", "don't want", "dont want", "do not want", "didn't want", "not interested", "no need", "zarurat nahi", "zaroorat nahi", "jarurat nahi", "jaroorat nahi", "जरूरत नहीं", "आवश्यकता नहीं", "rather not", "decided not", "won't be taking", "won't be accepting", "will not take", "will not accept", "not going to take", "not going to accept", "don't need", "dont need", "do not need", "not needed", "no longer need*",
               "mann nahi", "man nahi hai", "मन नहीं", "pidikala", "pidikkala", "பிடிக்கல*", "பிடிக்கவில்லை*", "nahi chahiye", "nai chahiye", "nhi chahiye", "nahi lena", "nahi lunga", "nahi lungi", "nahi lenge", "mat bhejo", "mat bhejna", "mat bhejiye",
-              "नहीं चाहिए", "नही चाहिए", "नहीं लेना", "मत भेजो", "मत भेजना", "मत भेजिए", "vendam", "vendaam", "venda", "venam", "venaam", "thevai illa", "anuppa vendam",
+              "नहीं चाहिए", "नही चाहिए", "नहीं लेना", "नहीं लेनी", "नहीं लूँगा", "नहीं लूंगा", "नहीं लूँगी", "नहीं लूंगी", "नहीं लेंगे", "मत भेजो", "मत भेजना", "मत भेजिए", "vendam", "vendaam", "venda", "venam", "venaam", "thevai illa", "anuppa vendam",
               "வேண்டாம்*", "வேணாம்*", "தேவை இல்லை*", "தேவையில்லை*", "தேவைப்படல*"]
 TAKE_IT = set("take accept receive buy have keep get continue deliver send order purchase it".split())       # "I don't want to take it", but not "I don't want to pay cash"
 OTHER_NEED = set("call calls calling message messages otp bag bill receipt help refund discount worry change changes".split())  # "no need to call"
@@ -261,11 +265,14 @@ NO_CASH = ["didn't have change", "didnt have change", "don't have change", "dont
            "out of cash", "छुट्टे नहीं", "खुल्ले नहीं", "சில்லறை இல்ல*"]
 PAY_CASH = ["pay cash", "pay in cash", "pay by cash", "cash only", "cash on delivery", "cash dunga", "cash dungi", "cash de dunga", "cash de dungi", "cash hi", "कैश दूँगा", "कैश दूंगा", "cash kudukiren", "கேஷ் தர*", "பணம் தர*"]
 PREPAID = ["prepaid", "pay online", "online pay", "online payment", "online", "upi", "gpay", "google pay", "phonepe", "phone pe", "paytm", "card", "credit card", "debit card", "net banking", "netbanking", "qr", "qr code",
-           "payment link", "ऑनलाइन", "यूपीआई", "गूगल पे", "फोनपे", "पेटीएम", "ஆன்லைன்*", "யுபிஐ*", "ஜிபே*"]
+           "payment link", "ऑनलाइन", "कार्ड", "यूपीआई", "गूगल पे", "जीपे", "जी पे", "फोनपे", "फोन पे", "पेटीएम", "கூகுள் பே*", "ஜிபே*", "ஜி பே*", "போன்பே*", "போன் பே*", "ஃபோன்பே*", "பேடிஎம்*", "பே பண்*", "கார்டு*", "ஆன்லைன்*", "யுபிஐ*"]
+NOT_A_PAYMENT = set("order ordered mangaya baat bat batao bata bataiye call बात बता बताओ बताइए कॉल".split())  # "I ordered it online", "phone pe baat karo" (let's talk on the phone)
 PAID = ["already paid", "i have paid", "i've paid", "ive paid", "have already paid", "paid online", "paid already", "payment done", "payment is done", "payment completed", "paid for it", "it's prepaid", "it is prepaid", "was prepaid", "payment ho chuka", "payment ho gaya", "payment kar diya", "pay kar diya",
         "paisa de diya", "paise de diye", "पेमेंट कर दिया", "पेमेंट हो गया", "पैसे दे दिए", "भुगतान कर दिया", "pay pannitten", "payment pannitten", "பணம் கட்டிட்டேன்*", "பணம் செலுத்திவிட்டேன்*", "பணம் செலுத்திட்டேன்*"]
 REFUND = ["refund", "discount", "cashback", "cash back", "compensation", "compensate", "offer", "coupon", "money back", "free gift", "free delivery", "something free", "muft", "मुफ्त", "இலவசம்*", "paisa wapas", "paise wapas", "paise wapis",
-          "chhoot", "chhut", "concession", "rebate", "reimburse*", "रिफंड", "डिस्काउंट", "छूट", "रियायत", "धनवापसी", "धन वापसी", "पैसे वापस", "मुआवजा", "பணத்தை திரும்ப*", "பணத்தைத் திரும்ப*", "ரீஃபண்ட்*", "ரீபண்ட்*", "தள்ளுபடி*", "டிஸ்கவுண்ட்*", "பணம் திரும்ப*"]
+          "chhoot", "chhut", "concession", "rebate", "reimburse*", "रिफंड", "डिस्काउंट", "छूट", "रियायत", "धनवापसी", "धन वापसी", "पैसे वापस", "मुआवजा", "பணத்தை திரும்ப*", "பணத்தைத் திரும்ப*", "ரீஃபண்ட்*", "ரீபண்ட்*", "தள்ளுபடி*", "டிஸ்கவுண்ட்*", "பணம் திரும்ப*", "பணத்தை திருப்பி*", "பணத்த திருப்பி*", "காசை திருப்பி*", "காச திருப்பி*",
+          # a lower price is a discount too
+          "waive*", "free shipping", "charge maaf*", "charge hata*", "sasta", "sasti", "saste", "सस्ता", "सस्ते", "knock off", "reduce the price", "reduce the amount", "lower the price", "less price", "rupees less", "rs less", "for less", "cheaper", "kam kar*", "rate kam", "daam kam", "कम कर*", "कम कीजिए", "दाम कम", "रेट कम", "விலை குறை*", "விலையை குறை*", "விலைய குறை*", "விலை கம்மி*", "ரேட் குறை*", "vilai kora*", "vilai kammi"]
 
 # ---------------------------------------------------------------- notes for the courier
 CALL_FIRST = ["tell him to call", "ask him to call", "tell them to call", "ask the courier to call", "tell the courier to call", "mujhe call kare", "mujhe call karke", "mujhe phone kare", "call kar le", "call karle", "मुझे कॉल करे", "मुझे फोन करे",
@@ -274,7 +281,7 @@ CALL_FIRST = ["tell him to call", "ask him to call", "tell them to call", "ask t
 KEEPER = """guard guards security watchman gatekeeper neighbour neighbor neighbours neighbors reception receptionist padosi padosan pados गार्ड चौकीदार पड़ोसी पड़ोसन रिसेप्शन watchmen செக்யூரிட்டி* வாட்ச்மேன்* ரிசப்ஷன்*""".split() + [
     "security guard", "security desk", "front desk", "pakkathu veetu*", "பக்கத்து வீட்டு*", "பக்கத்து வீடு*"]
 HAND_OVER = """leave give hand handover drop keep submit dedo dena chhod chod chhodna rakh rakhna दे छोड़ रख kudunga kuduthudunga kudu kodunga குடு* கொடு* ஒப்படை*""".split() + ["hand it", "de do", "de dena", "de dijiye", "de de", "ke yaha", "ke yahan", "ke paas"]
-HUMAN = ["human", "real person", "to a person", "to someone", "with someone", "with a person", "an agent", "representative", "customer care", "customer service", "customer support", "support team", "executive", "call me", "call back",
+HUMAN = ["human", "team", "real person", "to a person", "to someone", "with someone", "with a person", "an agent", "representative", "customer care", "customer service", "customer support", "support team", "executive", "call me", "call back",
          "connect me", "manager", "supervisor", "baat karao", "baat karwao", "insaan se", "aadmi se", "kisi se baat", "call karo", "call karwao", "किसी से बात", "व्यक्ति से बात", "इंसान से", "आदमी से बात", "अधिकारी से", "ग्राहक सेवा", "कॉल करो", "कॉल कीजिए",
          "call pannunga", "கால் பண்ணுங்க*", "பேசணும்*", "பேச வேண்டும்*", "பேச விரும்பு*", "பேச முடியுமா*", "வாடிக்கையாளர் சேவை*"]
 NO_ATTEMPT = ["was at home", "was at my home", "was at my house", "was home all day", "is lying", "are lying", "liar", "liars", "jhoothe", "jhuthe", "झूठे", "ghar pe hi tha", "ghar par hi tha", "ghar pe tha", "ghar par tha", "ghar pe hi thi", "ghar par hi thi", "ghar pe thi", "ghar par thi",
@@ -286,7 +293,7 @@ NO_ATTEMPT = ["was at home", "was at my home", "was at my house", "was home all 
               "யாரும் வரவே இல்ல*", "யாரும் கூப்பிடல*", "யாரும் கால் பண்ணல*", "போன் பண்ணவில்லை*", "போன் பண்ணல*", "கால் வரல*", "கால் வரவில்லை*"]
 
 # angry, but not insulting: say sorry and tell a person, don't answer "I didn't get that"
-COMPLAINT = ["worst service", "bad service", "poor service", "terrible service", "horrible service", "useless service", "pathetic", "you people are useless", "so useless", "fed up", "very disappointed", "disappointed", "unprofessional", "irresponsible",
+COMPLAINT = ["worst service", "bad service", "poor service", "terrible service", "horrible service", "useless service", "pathetic", "worst company", "so useless", "fed up", "very disappointed", "disappointed", "unprofessional", "irresponsible",
              "third time", "again and again", "how many times", "every time", "harassing", "harassment", "i am angry", "i'm angry", "so angry", "very angry", "fraud", "cheating", "cheaters", "will complain", "file a complaint", "consumer court", "bekar", "bekaar", "bakwas", "bakwaas",
              "ghatiya", "pareshan ho gaya", "pareshan ho gayi", "kitni baar", "teesri baar", "dhokha", "घटिया", "बेकार", "बकवास", "परेशान हो ग*", "कितनी बार", "धोखा", "romba mosam", "mosamana", "மோசம்*", "மோசமான*", "எத்தனை தடவை*", "எத்தனை முறை*", "ஏமாத்து*"]
 ON_TIME = ["be on time", "come on time", "on time", "don't be late", "dont be late", "time pe aana", "time par aana", "time se aana", "time pe", "late mat karna", "late mat aana", "pakka aana", "समय पर", "टाइम पर", "पक्का आना", "நேரத்துக்கு*", "டைமுக்கு*"]  # "yes, but be on time" is a yes
@@ -320,23 +327,25 @@ CHANGE_WHAT = {  # one-word answers to "what would you like to change?"
     "date": "date day din tarikh tareekh दिन तारीख naal thethi நாள்* நாளை* தேதி*",
 }
 UNIT_WORD = set("flat house housenumber hno h no number floor door room plot block shop not old new फ्लैट मकान नंबर எண் வீடு பிளாட் கதவு".split())  # "flat 302" alone doesn't lead to a door
+NUMBER_SAID = set("housenumber number नंबर नम्बर எண்".split())
+NO_LANDMARK = set("also too as well bhi please note add the is it number no भी கூட".split())
 CORRECTS = set("is hai not nahi nahin sorry no wrong galat actually correct should be नहीं है गलत இல்ல இல்லை".split())  # "house no is 54" corrects the number, "flat 54" adds one
 # Words for talking, not for addresses. "Nobody came to my house" has a "house" in it, but doesn't lead to a door.
 TALK = """i i'm im i've he he's hes she they we you your who what which why how when where because nobody someone everybody everyone anyone somebody
 come came comes coming called call calls calling was were did didn't didnt does doesn't doesnt don't dont know knows known said say says told tell ask asks asked
-want wants need needs hasn't hasnt haven't havent isn't isnt aren't changed updated can can't cant could will won't should already always never please deliver delivers delivered here there same given gave give written mentioned
-find found lying lies time google map maps whatsapp parcel package label ordered missing problem easy solve amazon flipkart
+courier driver rider boy went goes going கூரியர்* want wants need needs hasn't hasnt haven't havent isn't isnt aren't changed updated can can't cant could will won't should already always never please deliver delivers delivered here there same given gave give written mentioned
+find found lying lies time google map maps whatsapp parcel package label ordered missing incomplete problem easy solve amazon flipkart
 tha thi thaa hu hoon hun raha rahe rahi bol bola bolo bolta diya diye dia likha likhi hua hue hui dekh dekho aaya aaye aya gaya gaye nahi nahin nhi kya kyu kyun kaise kaun kaunsa konsa kahan
 koi sab sabko batao bataya bhejta bhejti bhejunga bheju pucho poocho jhooth jhoot mujhe maine hum humne
-था थी थे हूँ हूं रहा रही रहे दिया दिए लिखा हुआ आया आए गया गए नहीं नही क्या क्यों कैसे कौन कौनसा कहाँ कहां कोई सब सबको मुझे मैंने मैं हम हमने बोल बोलो बोला बता बताओ बताया भेजता भेजती भेजूंगा झूठ पूछो
-நான் எனக்கு நீங்க* நீங்கள் அவர்* அவன்* என்ன எந்த ஏன் எப்படி எங்கே யார்* யாரும் இருந்தே* கொடுத்த* குடுத்த* சொல்* சொன்ன* வந்த* வரல* வரவ* அனுப்புற* அனுப்பு* பொய் தெரியும்* தெரியாது*
+गायब छूट अधूरा था थी थे हूँ हूं रहा रही रहे दिया दिए लिखा हुआ आया आए गया गए नहीं नही क्या क्यों कैसे कौन कौनसा कहाँ कहां कोई सब सबको मुझे मैंने मैं हम हमने बोल बोलो बोला बता बताओ बताया भेजता भेजती भेजूंगा झूठ पूछो
+adhura adhoora நான் எனக்கு நீங்க* நீங்கள் அவர்* அவன்* இல்ல இல்லை இல்லைங்க முழுசா* முழுமையா* விடுபட்* விட்டுப்போ* என்ன எந்த ஏன் எப்படி எங்கே யார்* யாரும் இருந்தே* கொடுத்த* குடுத்த* சொல்* சொன்ன* வந்த* வரல* வரவ* அனுப்புற* அனுப்பு* பொய் தெரியும்* தெரியாது*
 naan enakku enna endha epdi eppadi yaaru irundhen irunthen iruken kuduthen koduthen sonnen solren solran varala theriyum theriyadhu anupuren anuppuren""".split()
 ADDRESS_HINTS = """road rd street st nagar colony flat house hno h.no sector block gali lane apartment apartments apt floor building society layout cross
 phase plot door village vill district tower wing mohalla chowk marg salai theru veethi enclave residency heights villa bungalow bazaar housenumber makan makaan vihar towers
 नगर गली मोहल्ला रोड मकान फ्लैट फ़्लैट कॉलोनी सेक्टर बिल्डिंग चौक मार्ग தெரு* சாலை* நகர்* நகர வீடு* எண் பிளாட்* அபார்ட்மென்ட்* காலனி* கதவு*""".split()
 # a piece of text with nothing but these words is not an address: "the wrong, it should be 560037"
 ADDRESS_NOISE = set("""the a an is it it's its was be should would must this that that's which and or not no wrong right correct actual one my new old address pincode pin code please update change kar do karo yes ok actually
-sorry sir madam hi hello but so to at in on i know exact galat sahi hai h ye yeh wo woh mera meri aur bhai ji pata home ghar pe par hi me mein घर पर ही में गलत सही है मेरा मेरी यह ये और पता पिनकोड जी தவறு தப்பு சரியான சரி என் எனது இது அது முகவரி பின்கோடு""".split())
+sorry oops maaf kijiye kijiyega karna galti se माफ कीजिए कीजिये करें गलती से மன்னிக்கவும் மன்னிக்க sir madam hi hello but so to at in on i know exact galat sahi hai h ye yeh wo woh mera meri aur bhai ji pata home ghar pe par hi me mein घर पर ही में गलत सही है मेरा मेरी यह ये और पता पिनकोड जी தவறு தப்பு சரியான சரி என் எனது இது அது முகவரி பின்கோடு""".split())
 
 # ---------------------------------------------------------------- questions we can answer from the shipment itself
 ASK_AMOUNT = ["extra money", "more money", "asking more", "asked more", "zyada paise", "jyada paise", "extra paise", "wrong amount", "how much", "amount", "price", "total", "kitna", "kitne", "kitni", "कितना", "कितने", "कितनी", "evlo", "evalo", "evvalavu", "எவ்வளவு*", "எவ்ளோ*"]
@@ -350,6 +359,14 @@ ASK_ADDRESS = ["wrong with my address", "wrong with the address", "part of the a
                "which address", "what address", "what is my address", "where are you delivering", "where will you deliver", "konsa address", "kaunsa address", "kaun sa address", "kis address", "address kya hai", "कौन सा पता", "किस पते", "endha address", "எந்த முகவரி*", "எந்த அட்ரஸ்*"]
 LOCATION = ["share my location", "share location", "share the location", "send location", "send my location", "send the location", "send you the location", "send you my location", "live location", "current location", "google location", "google map", "google maps", "on the map", "map pe", "map par",
             "location bhej*", "location share", "location send", "location de du", "location dekh*", "location anup*", "लोकेशन भेज*", "लोकेशन शेयर", "मैप पर", "மேப்*", "லொகேஷன்*", "லொக்கேஷன்*", "லொகேசன்*"]
+# questions that have nothing to do with a parcel: "who won the match today?" doesn't ask for a delivery today
+OFF_TOPIC = """cricket match score weather rain raining movie movies song songs joke jokes news election recipe horoscope ipl football captain president minister recommend bitcoin restaurant petrol diesel temperature poem story
+kahani shayari gana mantri प्रधानमंत्री मंत्री पेट्रोल कहानी शायरी பிரதமர்* பெட்ரோல்* கதை*
+mausam barish baarish gaana gana film khabar jeeta jeete jeetega jita क्रिकेट मैच स्कोर मौसम बारिश फिल्म फ़िल्म गाना चुटकुला खबर ख़बर चुनाव जीता जीते जीतेगा
+மேட்ச்* கிரிக்கெட்* ஸ்கோர்* வானிலை* வெயில்* மழை* பாட்டு* ஜோக்* ஜெயித்* ஜெயிச்* வென்ற* தேர்தல்* mazhai jeyichadhu jeyichanga""".split() + [
+    "good phone", "best phone", "which phone", "phone batao", "mobile batao", "accha phone", "acha phone", "accha mobile", "अच्छा फोन", "अच्छा मोबाइल", "நல்ல போன்*", "நல்ல மொபைல்*", "today's date", "what day is"]
+LINK_WORD = """link links upi qr लिंक यूपीआई லிங்க்* யுபிஐ*""".split()  # "send the link" doesn't send the parcel
+
 OPEN_BOX = ["see the product", "check the product", "open the box", "open box", "open the parcel", "see it first", "check it first", "khol ke", "khol kar", "kholkar", "dekh ke lunga", "dekh kar lunga", "check karke lunga",
             "खोलकर", "खोल कर", "देखकर लूँगा", "देखकर लूंगा", "திறந்து பார்*", "பார்த்துட்டு தான்*"]
 # a question about the parcel that only a person can answer: "is there a warranty?"
@@ -361,6 +378,14 @@ THANKS = ["thanks", "thank you", "thankyou", "thx", "tq", "dhanyavaad", "shukriy
 
 ABUSE = """fuck fucking fucked fucker fck fuk wtf stfu shit bullshit bastard bastards bitch bitches asshole assholes idiot idiots stupid moron morons rascal scoundrel dumb dumbass
 chutiya chutiye chutiyo madarchod madarchodo bhenchod behenchod bhosdike bsdk saala saale kutta kutte kamina kamine harami haramkhor gandu gaand gaandu randi lauda lavde lund
-चूतिया चूतिये कुत्ते कुत्ता हरामी कमीने कमीना मादरचोद भेनचोद बहनचोद साले बेवकूफ गांडू रंडी
-loosu punda otha oththa thevidiya naaye naye mutta முட்டாள்* நாயே* லூசு* தேவிடியா* புண்ட* ஓத்தா*""".split() + ["go to hell", "screw you", "piss off", "shut up", "get lost", "teri maa", "maa ki", "behen ke", "behen ki", "तेरी माँ", "तेरी मां"]
+चूतिया चूतिये कुत्ते कुत्ता हरामी कमीने कमीना मादरचोद भेनचोद बहनचोद साले गांडू रंडी निकम्मे निकम्मा नालायक
+loosu punda otha oththa thevidiya naaye naye mutta முட்டாள்* நாயே* லூசு* தேவிடியா* புண்ட* ஓத்தா* பயனற்றவ* உருப்படாத* பைத்தியக்கார* பைத்தியமா*""".split() + [
+    "gadhe", "gadha", "गधे", "गधा", "ullu", "उल्लू", "badtameez", "बदतमीज", "kambakht", "कमबख्त", "इडियट", "स्टुपिड", "இடியட்*", "ஸ்டுபிட்*", "ghatiya log", "घटिया लोग", "faltu log", "faaltu log", "फालतू लोग", "kisi kaam ke nahi ho", "किसी काम के नहीं हो",
+    "fools", "you fool", "bunch of*", "thieves", "chor ho", "chor hain", "chor log", "चोर हो", "चोर हैं", "चोर लोग", "திருடன*", "திருடங்க*", "திருட்டு*", "thirudan*",
+    "go to hell", "screw you", "piss off", "shut up", "get lost", "are you mad", "are you crazy", "you people are useless", "you are useless", "you guys are useless", "you're useless", "wasting my time",
+    "teri maa", "maa ki", "behen ke", "behen ki", "तेरी माँ", "तेरी मां", "pagal ho", "pagal hai kya", "pagal hain", "paagal ho", "log bekar", "log bekaar", "tum bekar", "tum bekaar", "log nikamme", "nikamme", "nalayak",
+    "dimag mat kha*", "dimaag mat kha*", "dimag kharab", "dimaag kharab", "bhaad mein ja*", "bhad me ja*", "bhaad me ja*", "chup raho", "chup ho ja*", "bakwas band", "bakwaas band", "bakwas mat", "bakwaas mat",
+    "पागल हो", "पागल है क्या", "पागल हैं", "लोग बेकार", "तुम बेकार", "दिमाग मत खा*", "दिमाग़ मत खा*", "दिमाग खराब", "भाड़ में जा*", "चुप रहो", "बकवास बंद", "बकवास मत",
+    # Bewakoof is also a brand, so the word alone is no insult
+    "bewakoof ho", "bewakoof log", "bewakoof hai", "bewakoof banate", "bewkoof ho", "bewkoof log", "बेवकूफ हो", "बेवकूफ लोग", "बेवकूफ हैं", "बेवकूफ बना*"]
 ABUSE_SHORT = ["bc", "mc", "b c", "m c"]  # also "because" in English and part of road names, so only alone or in a Hinglish message

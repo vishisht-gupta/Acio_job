@@ -11,11 +11,12 @@ from datetime import date
 
 from app.agent import lexicon as lx
 from app.agent.when import CLOCK_WORD, find_days, find_times
-from app.agent.words import Words, covered, normalize, normalize_digits
+from app.agent.words import NUMBER, Words, covered, normalize, normalize_digits
 
 PINCODE_RE = re.compile(r"(?<![\d])([1-8]\d{2}\s?\d{3})(?!\d)")
 NOT_THIS_PIN = re.compile(r"\b(?:not|instead of)\s*$")
-PIN_WORD = re.compile(r"\b(?:pin\s?code|pin|zip)\b\s*(?:is|hai|no|number|[:=-])*\s*|(?:पिन\s?कोड|பின்\s?கோடு)\s*[:=-]?\s*", re.I)
+PIN_WORD = re.compile(r"\b(?:pin\s?code|pin|zip)\b\s*(?:is|hai|no|number|[:=-])*\s*|(?:पिन\s?कोड|பின்\s?கோடு|(?:पिन|பின்)(?=\s*[:=-]?\s*\d))\s*[:=-]?\s*", re.I)
+WRONG_LENGTH = re.compile(rf"(?:{PIN_WORD.pattern})" r"(?P<said>\d{3,5}|\d{7,8})(?!\d)|(?<!\d)(?P<last>\d{5}|\d{7})[\s.!।]*$", re.I)  # "pincode 41102", or 5 digits at the end
 PHONE_RE = re.compile(r"(?<!\d)(?:\+?91[\s-]?)?([6-9]\d{4})[\s-]?(\d{5})(?!\d)")
 PHONE_IN_ADDRESS = re.compile(
     r"(?:\b(?:phone|mobile|mob|contact|ph|cell|whatsapp)\b\.?\s*(?:no|number)?\.?\s*[:=-]?\s*)?" + PHONE_RE.pattern, re.I)
@@ -23,10 +24,12 @@ PHONE_IN_ADDRESS = re.compile(
 # words around an address that don't belong to it
 INTRO = re.compile(r"\s*([^\d,:;\n]{3,40}):\s*(.{8,})", re.S)  # "bring it to my shop: ..."
 ADDRESS_WORD = re.compile(r"(?:\b(?:address|adress|addr|location|pata|place)\b|पता|एड्रेस|முகவரி|அட்ரஸ்)\s*"
-                          r"(?:likho|is|hai|h|yeh|ye|this|है|यह|இது|[:=>-])*\s*", re.I)
+                          r"(?:(?:likho|likhiye|likh lo|likh lijiye|note karo|note kar lo|note kijiye|is|was|hai|h(?!\W*no\b)|yeh|ye|this|wrong|incorrect|incomplete|galat"
+                          r"|लिखो|लिखिए|लिख लीजिए|नोट करो|नोट करें|नोट कीजिए|गलत|है|यह|இது|தவறு|தப்பு|thappu)(?!\w)|[:=>.,।\s-])*\s*", re.I)
 SEND_TO = re.compile(r"^(?:please\s+|pls\s+|plz\s+)?"
                      r"(?:(?:deliver|send|bring|ship)\s+(?:it\s+|the\s+order\s+|my\s+order\s+)?(?:to|at)"
-                     r"|(?:i|we)\s+(?:live|stay|am|are)\s+(?:at|in)|(?:it's|it is|its)(?:\s+at)?)\s+", re.I)
+                     r"|(?:i|we)\s+(?:now\s+)?(?:live|stay|am|are)\s+(?:now\s+)?(?:at|in)|(?:(?:i|we)\s+)?(?:have\s+)?(?:moved|shifted|relocated)\s+to"
+                     r"|(?:it's|it is|its)(?:\s+at)?)\s+", re.I)
 LEAD_IN = re.compile(r"^(?:(?:sorry|no|nahi|actually|yes|haan|ok|okay|it'?s|it is|that'?s|that is|i mean)\s+)+", re.I)
 LIVE_THERE = re.compile(r"^(?:ab|abhi|now|(?:मैं\s+)?अब)\s+|^(?:sahi|correct|right)\s+(?:wala|wali|one)\s+(?:is\s+|hai\s+)?"
                         r"|\s+(?:(?:mein|me|main|mai|pe|par)\s+)?(?:reht|raht|rehat|rahat)[aei]\s*(?:hu|hoon|hun|hai|hain|h)?$"
@@ -36,6 +39,9 @@ REST_IS_RIGHT = re.compile(  # "the flat number is 7B, the rest is right": the a
     r"|matha(?:the|dhe)llam)\b|बाकी|மற்றதெல்லாம்|மற்ற\s*எல்லாம்|மற்றவை|மற்றபடி|மத்ததெல்லாம்|மத்தது)[^,.;\n।]*", re.I)
 TAIL = re.compile(r"\s*\b(?:please|pls|plz|kindly|deliver|send it|come|bhej\w*|aa ?ja\w*|aana|aao|le aana|anupp\w*|vaanga|varunga"
                   r"|thanks|thank you|dhanyavaad|nandri)\b.*$|\s*(?:भेज|आ जा|कृपया|அனுப்ப|வாங்க|நன்றி|धन्यवाद).*$", re.I | re.S)
+
+# where one part of an address ends and the next begins. Not after "Flat no. 12" or "St. Mary's Road"
+PART_ENDS = re.compile(r"[,;\n।]|(?<!\bno)(?<!\bst)(?<!\brd)(?<!\bdr)(?<!\bmr)(?<!\bnr)(?<!\bapt)(?<!\bopp)(?<!\bsec)(?<!\bblk)(?<!\bbldg)\.\s", re.I)
 
 # landmarks. English says "near" before the place, Hindi and Tamil after it
 MARK_BEFORE = re.compile(r"\b(?:near|nearby|opp\.?|opposite|behind|beside|next to|close to|in front of"
@@ -49,7 +55,9 @@ NEAR_AGAIN = re.compile(r"^(?:is\s+|:\s*)?(?:near|nearby|opposite|opp\.?|behind|
 
 def find_landmark(raw: str) -> tuple[str, tuple[int, int]] | None:
     for rx in (MARK_BEFORE, MARK_INDIC, MARK_AFTER):
-        if m := rx.search(raw):
+        for m in rx.finditer(raw):
+            if set(m.group(1).lower().split()) <= lx.NO_LANDMARK:
+                continue  # "please add the landmark also, near City Mall"
             text = NEAR_AGAIN.sub("", m.group(1).strip())  # "Landmark: near City Mall"
             text = PINCODE_RE.sub("", TAIL.sub("", text)).strip(" -,.")
             if again := MARK_AFTER.fullmatch(text + " ") or MARK_AFTER.fullmatch(text):  # "landmark hai SBI bank ke paas"
@@ -57,6 +65,12 @@ def find_landmark(raw: str) -> tuple[str, tuple[int, int]] | None:
             if len(text) >= 3:
                 return text, m.span()
     return None
+
+
+def wrong_pincode(text: str) -> str | None:
+    """ "pincode 41102": keep it, so that the agent can say that it isn't right."""
+    m = WRONG_LENGTH.search(PHONE_RE.sub(" ", text))
+    return (m["said"] or m["last"]) if m else None
 
 
 def looks_like_address(raw: str, ws: Words, today: date) -> bool:
@@ -78,6 +92,11 @@ def leads_somewhere(line: str) -> bool:
     return any(ch.isdigit() for ch in line) or len(names) >= 2 or (len(names) == 1 and len(ws.w) == 1 + len(street))
 
 
+def _without_intro(text: str) -> str:
+    m = INTRO.match(text)
+    return m.group(2) if m and not Words(normalize(m.group(1))).has("ADDRESS_HINTS") else text
+
+
 def _cut_day(part: str, ws: Words, today: date) -> str:
     """'12 MG Road kal shaam ko' -> '12 MG Road'."""
     if ws.text != part.lower():
@@ -92,8 +111,7 @@ def _cut_day(part: str, ws: Words, today: date) -> str:
 def clean_address(raw: str, today: date) -> str:
     """Keep only the address: no 'my address is', pincode, phone, landmark phrase or 'deliver tomorrow'."""
     text = REST_IS_RIGHT.sub("", PHONE_IN_ADDRESS.sub("", normalize_digits(raw)))
-    if (m := INTRO.match(text)) and not Words(normalize(m.group(1))).has("ADDRESS_HINTS"):
-        text = m.group(2)
+    text = _without_intro(text)
     for m in reversed(list(ADDRESS_WORD.finditer(text))):
         rest = text[m.end():].strip()
         if len(rest) >= 8:
@@ -102,22 +120,29 @@ def clean_address(raw: str, today: date) -> str:
         if len(text[:m.start()].strip()) >= 8:  # "... is my address"
             text = re.sub(r"\s*\b(?:is|this is|ye|yeh|yahi)?\s*(?:my|mera|meri|the|en|ennoda)?\s*$", "", text[:m.start()], flags=re.I)
             break
+    text = _without_intro(text)  # "wrong address, new one: ..."
     if mark := find_landmark(text):
         text = text[:mark[1][0]] + "," + text[mark[1][1]:]
     complete = bool(PINCODE_RE.search(text))  # with a pincode in the message, a part with a number surely belongs to the address
-    text = PIN_WORD.sub(" , ", PINCODE_RE.sub(" , ", text))
+    text = WRONG_LENGTH.sub(" , ", text)
+    text = PINCODE_RE.sub(" , ", PIN_WORD.sub(" , ", text))
     text = SEND_TO.sub("", text.strip(" ,.-"))
     parts = []
-    for part in re.split(r"[,;\n।]|(?<=\w{4})\.\s", text):  # "Flat no. 12" stays whole
-        part = LIVE_THERE.sub("", LIVE_THERE.sub("", LEAD_IN.sub("", TAIL.sub("", part).strip(" ,.-")))).strip()
+    for part in PART_ENDS.split(text):
+        part = SEND_TO.sub("", LIVE_THERE.sub("", LIVE_THERE.sub("", LEAD_IN.sub("", TAIL.sub("", part).strip(" ,.-"))))).strip()
         ws = Words(normalize(part))
         if set(ws.w) <= lx.ADDRESS_NOISE or (ws.has("TALK") and not (re.search(r"\d", part) and (complete or ws.has("ADDRESS_HINTS")))):
             continue
+        if set(ws.w) & lx.NUMBER_SAID and not re.search(r"\d", part) and not set(ws.w) & set(NUMBER):
+            continue  # "the house number was missing"
         if not ws.has("ADDRESS_HINTS") and not re.search(r"\d", part):
             explained = covered((h.start, h.end) for h in find_days(ws, today, None, False) + find_times(ws, None, True, set()))
-            explained |= covered(hit for name in ("GREETING", "THANKS", "YES", "ANY_TIME", "NO_ATTEMPT") for hit in ws.find(name))
+            explained |= covered(hit for name in ("ANY_TIME", "NO_ATTEMPT") for hit in ws.find(name))
             if explained and len(ws.w) - len(explained) <= 2:
                 continue  # this part is about the day, not the place
+            polite = covered(hit for name in ("GREETING", "THANKS", "YES") for hit in ws.find(name))
+            if polite and all(i in polite or w in lx.FILLER for i, w in enumerate(ws.w)):
+                continue  # but "எஸ்" is not only "yes", it is also the S in the name of a place
         parts.append(re.sub(r"\s+", " ", _cut_day(part, ws, today)))
     return ", ".join(parts)
 

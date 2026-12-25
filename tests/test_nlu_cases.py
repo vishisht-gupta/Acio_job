@@ -8,6 +8,8 @@ like "ok let me check with my wife". 84 of them were read as YES, and each would
 The rules for a YES were made strict after that. SET_5 and NOT_A_YES come from this check.
 SET_6: customers who write English words in Hindi or Tamil letters ("संडे मॉर्निंग"), who are formal, or who
 mention two days. None of the sets before had any of that, and 24 of 30 such chats went wrong.
+SET_7: what went wrong in 277 whole chats that were written after the pilot pack's samples all passed, each group run
+once before anything was changed: 24 of 123, then 15 of 98, then 2 of 56.
 """
 import re
 from datetime import date, timedelta
@@ -279,7 +281,41 @@ SET_6 = [
 ]
 
 
-@pytest.mark.parametrize("text, awaiting, expected", SET_1 + SET_2 + SET_3 + SET_4 + SET_5 + SET_6)
+SET_7 = [
+ # --- days and times
+ ("three days from now, morning slot","date",dict(date=D(3),window="morning")), ("in 3 days please, late afternoon around 5","date",dict(date=D(3),window="evening")),
+ ("मैंने कहा था परसों दोपहर में लाना","date",dict(date=D(2),window="afternoon")), ("Mera parcel bhej do yaar kal, 12 se 2 ke beech","date",dict(date=D(1),window="afternoon")),
+ ("நாளைக்கு லன்ச் டைம்ல வாங்க","date",dict(date=D(1),window="afternoon")), ("I missed the call, was in a movie. Would tomorrow at 5:30 pm be possible?","date",dict(date=D(1),window="evening")),
+ # --- the same words, but not about our delivery
+ ("aaj mausam kaisa hai delhi mein","date",dict(date_today=False)), ("சென்னையில் இன்று வெயில் எப்படி இருக்கு?","date",dict(date_today=False)), ("petrol ka rate kya hai aaj","date",dict(date_today=False)),
+ ("भारत का प्रधानमंत्री कौन है?","date",dict(ask_who=False)), ("will it rain in Mumbai tomorrow","date",dict(date=None)),
+ # --- a lower price is a discount
+ ("If you knock off 100 rupees I'll take it","refusal_reason",dict(refund_q=True,later=False)), ("50 rupay kam karo tab lunga","refusal_reason",dict(refund_q=True)), ("thoda sasta karo to le lu","refusal_reason",dict(refund_q=True)),
+ ("थोड़े पैसे कम कर दो तो ले लूँगा","refusal_reason",dict(refund_q=True,no_cash=False)), ("கொஞ்சம் விலை குறைச்சா எடுத்துக்கறேன்","refusal_reason",dict(refund_q=True)), ("என் பணத்தை திருப்பி கொடுங்க","date",dict(refund_q=True)),
+ ("Will you waive the delivery charge if I take it?","prepaid_offer",dict(refund_q=True)),
+ # --- paying online
+ ("पैसे नहीं थे घर पर, फोन पे से दे सकते हैं?","prepaid_offer",dict(want_prepaid=True)), ("नकद नहीं है, कार्ड से दूँगा","prepaid_offer",dict(want_prepaid=True)), ("லிங்க் அனுப்புங்க, பே பண்றேன்","prepaid_offer",dict(want_prepaid=True,send_it=False)),
+ ("send me the link","prepaid_offer",dict(want_prepaid=True,send_it=False)), ("phone pe baat karo","date",dict(want_prepaid=False)),
+ ("no, I don't want to pay online. I'll have cash tomorrow evening","prepaid_offer",dict(want_prepaid=False,date=D(1))), ("I don't have cash can I pay online","prepaid_offer",dict(want_prepaid=True)),
+ # --- insults and STOP
+ ("what a pathetic bunch of fools you are","refusal_reason",dict(abuse=True)), ("tum log kisi kaam ke nahi ho, faltu log","refusal_reason",dict(abuse=True)), ("घटिया लोग, गधे हो तुम","date",dict(abuse=True)), ("நீங்க எல்லாம் திருடனுங்க","date",dict(abuse=True)),
+ ("don't bother me again","date",dict(stop=True)), ("don't bother me, you idiots","date",dict(stop=False,abuse=True)), ("I don't understand your message","date",dict(stop=False)), ("I did not get any text","date",dict(stop=False)),
+ ("ok stop calling me again and again, just deliver tomorrow morning","date",dict(stop=False,date=D(1),window="morning")), ("अब नहीं लूँगा","refusal_reason",dict(refuse=True)),
+ # --- addresses
+ ("wrong address, new one: No. 8, 3rd floor, Kaveri Nilaya, MG Road, behind Metro Station - 560042","address",dict(address_line="No. 8, 3rd floor, Kaveri Nilaya, MG Road",landmark="Metro Station",pincode="560042")),
+ ("Please note the landmark also, it is near Lake View Hospital. Flat 5A, Palm Grove, Kothrud, pin code 411038","address",dict(address_line="Flat 5A, Palm Grove, Kothrud",landmark="Lake View Hospital")),
+ ("My address is H No 22, Gandhi Road, near City Bank, pincode 99999","address",dict(address_line="H No 22, Gandhi Road",landmark="City Bank",pincode="99999")),
+ ("The courier went to the wrong lane. We are at Villa 27, Phase 2, Jubilee Enclave, near Heritage Fresh, 500081","address",dict(address_line="Villa 27, Phase 2, Jubilee Enclave",landmark="Heritage Fresh")),
+ ("You have my old address. I moved to Tower 4, Flat 1102, Blue Ridge. Landmark is Xion Mall. 411057","address",dict(address_line="Tower 4, Flat 1102, Blue Ridge",landmark="Xion Mall")),
+ ("सही पता: फ्लैट 9, गंगा अपार्टमेंट, बोरिंग रोड, पिन 800013, पंचमुखी मंदिर के सामने","address",dict(address_line="फ्लैट 9, गंगा अपार्टमेंट, बोरिंग रोड",landmark="पंचमुखी मंदिर",pincode="800013")),
+ ("नया पता लिखिए, 5 विवेक विहार, सेक्टर 3, स्टेट बैंक के बगल में, पिनकोड 226022","address",dict(address_line="5 विवेक विहार, सेक्टर 3",landmark="स्टेट बैंक")),
+ ("வீட்டு எண் விட்டுப்போச்சு. 12/3, காமராஜர் தெரு, பிள்ளையார் கோவில் எதிரில், 600017","address",dict(address_line="12/3, காமராஜர் தெரு",landmark="பிள்ளையார் கோவில்")),
+ ("புது முகவரி எண் 40, நேரு வீதி, ஆர்.எஸ்.புரம், பஸ் ஸ்டாண்ட் பக்கத்தில், பின்கோடு 641012","address",dict(address_line="எண் 40, நேரு வீதி, ஆர்.எஸ்.புரம்",landmark="பஸ் ஸ்டாண்ட்")),
+ ("Flat 12, Rose Street, 60002","address",dict(address_line="Flat 12, Rose Street",pincode="60002")),
+]
+
+
+@pytest.mark.parametrize("text, awaiting, expected", SET_1 + SET_2 + SET_3 + SET_4 + SET_5 + SET_6 + SET_7)
 def test_understand(text, awaiting, expected):
     n = rules.understand(text, T, awaiting)
     assert {k: getattr(n, k) for k in expected} == expected
@@ -336,7 +372,7 @@ def test_talking_about_an_address_is_not_an_address(text, expected):
 
 @pytest.mark.parametrize("text, expected", [
     ("நாளை மாலை வாங்க", "ta"), ("naalai kaalai vaanga", "ta"), ("कल शाम को भेज दो", "hi"), ("kal shaam bhej dena bhai", "hinglish"),
-    ("please deliver tomorrow", "en"), ("ok", None), ("600020", None)])
+    ("please deliver tomorrow", "en"), ("Monday afternoon", "en"), ("ok", None), ("600020", None)])
 def test_language(text, expected):
     assert lang.detect(text) == expected
 

@@ -9,7 +9,7 @@ from app import db, jobs
 from app.agent import orchestrator
 from app.config import settings
 from app.security import tenant_ref
-from app.tms import adapter
+from app.tms import adapter, demo
 from app.tms.client import TMSClient, TMSError, TMSPermanentError, record_call_to_db
 
 router = APIRouter(prefix="/api/eval", tags=["eval"])
@@ -33,6 +33,9 @@ def _guard():
 def start(body: StartBody):
     _guard()
     awb, key = body.awb.strip(), body.tms_api_key.strip()
+    if demo.is_demo(key):
+        with db.SessionLocal() as s:
+            demo.start_over(s, awb)
     try:
         shipment, event = adapter.get_ndr_for_awb(TMSClient(key, recorder=record_call_to_db), awb)
     except TMSPermanentError as e:

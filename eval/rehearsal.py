@@ -1,13 +1,16 @@
 """Dress rehearsal: play customers through the test hooks, then check the TMS, as the organisers will.
 
     python -m eval.rehearsal
-        starts a hostile mock TMS (30 calls/min, random 500s, lost answers) and the app, and plays 27 customers.
-    python -m eval.rehearsal --url https://my-app.onrender.com --tms-key KEY
-        the same customers against your live link and the real sandbox. It picks parcels by failure reason.
+        starts a hostile mock TMS (30 calls/min, random 500s, lost answers) and the app, and plays 30 customers.
+    python -m eval.rehearsal --sandbox
+        starts only the app here, connected to the real sandbox. For a check before you deploy.
+    python -m eval.rehearsal --url https://my-app.onrender.com
+        the same customers against your live link and the real sandbox. With --tms-key demo they use the demo TMS
+        inside the live link instead (DEMO_TMS=true).
 
-The customers read the agent's messages with a few patterns of their own and don't look inside the app.
-For each one we check: did the right change land in the TMS (exactly once, on the mock), did the agent
-answer in the customer's language, and did it ever promise a refund?
+Every run gets a new sandbox key, so it always starts with untouched parcels. The customers read the agent's messages with a few patterns of their own and don't look inside the app.
+For each one we check: does the TMS show exactly the right changes, in the right order and once, did the
+agent answer in the customer's language, and did it ever promise a refund?
 """
 import argparse
 import os
@@ -25,8 +28,9 @@ import httpx
 
 from app.agent import safety
 from app.agent.orchestrator import categorize
+from app.config import settings
 from app.db import today_ist
-from app.tms import adapter
+from app.tms import adapter, demo
 from app.tms.client import TMSClient
 
 # what is the agent asking? (English | Hinglish | Hindi | Tamil)
@@ -34,10 +38,14 @@ ASKS = [
     ("confirm", re.compile(r"YES to (?:confirm|cancel)|(?:Confirm|Cancel) ke liye YES|(?:पुष्टि|रद्द करने) के लिए हाँ|உறுதிப்படுத்த ஆம்|ரத்து செய்ய ஆம்")),
     ("online?", re.compile(r"pay online \(|online \(UPI|ऑनलाइन \(UPI|ஆன்லைனில் \(UPI")),
     ("time", re.compile(r"What time|kaunsa time|कौन सा समय|எந்த நேரம்")),
-    ("day", re.compile(r"Which day|kaunsa din|कौन सा दिन|எந்த நாள்")),
+    ("day", re.compile(r"Which day|[Kk]aunsa din|कौन सा दिन|எந்த நாள்")),
     ("pincode", re.compile(r"the 6-digit pincode for|valid 6-digit pincode|pincode kya hai|sahi 6-digit pincode|पिनकोड क्या है|6 अंकों का पिनकोड भेजें|பின்கோடு என்ன|பின்கோடை அனுப்புங்கள்")),
     ("address", re.compile(r"send your full address|poora address bhejein|पूरा पता भेजें|முழு முகவரியை")),
+    ("wait", re.compile(r"updating the courier now|courier ko update kar rahe|कूरियर को अपडेट कर रहे|கூரியரைப் புதுப்பித்து")),  # the TMS is slow
+    ("how about", re.compile(r"How about|theek rahega\? YES|ठीक रहेगा\? हाँ|சரியா\? ஆம்")),  # the address or the payment is done, now the day
 ]
+TIMELINE = {"reattempt": "REATTEMPT_SCHEDULED", "address_update": "ADDRESS_UPDATED", "prepaid_switch": "PAYMENT_LINK_SENT", "rto": "RTO_CONFIRMED",
+            "opt_out": "CUSTOMER_OPTED_OUT"}  # what the TMS writes into the timeline of a shipment
 YES = {"en": "yes", "hinglish": "haan", "hi": "हाँ", "ta": "ஆம்"}
 SCRIPT = {"hi": re.compile("[\u0900-\u097f]"), "ta": re.compile("[\u0b80-\u0bff]")}
 
@@ -49,7 +57,7 @@ class Customer:
     lang: str
     first: str                  # their first message
     expect: list                # [(action, {"day": n, "window": w} or {"pincode": p, "address_line": a})]
-    answers: dict = field(default_factory=dict)  # question -> answer; a list is used up one by one
+    answers: dict = field(default_factory=dict)  # question -> answer; a list is used up one by one. None: no answer any more
     silent_after: bool = False  # the agent must not write again (STOP, abuse)
 
 
@@ -67,15 +75,19 @@ CUSTOMERS = [
     Customer("impatient", "UNREACHABLE", "hinglish", "kal dopahar", [SLOT(1, "afternoon")], {"confirm": ["haan haan theek hai"]}),
     Customer("wants a discount", "UNREACHABLE", "hi", "मुझे कुछ छूट मिलेगी क्या?", [SLOT(1, "morning")], {"day": "कल सुबह"}),
     Customer("off topic", "UNREACHABLE", "ta", "இன்று மழை வருமா?", [SLOT(1, "evening")], {"day": "நாளை", "time": "மாலை"}),
-    Customer("stop", "UNREACHABLE", "en", "STOP", [], silent_after=True),
+    Customer("stop", "UNREACHABLE", "en", "STOP", [("opt_out", {})], silent_after=True),
     Customer("rude", "UNREACHABLE", "hinglish", "tum log chutiya ho", [], silent_after=True),
     Customer("full address at once", "ADDRESS", "en", "Flat 12, Green Residency, 2nd Main Road, near City Mall, pincode {pin}",
-             [("address_update", {"pincode": "{pin}", "address_line": "Flat 12, Green Residency, 2nd Main Road"}), SLOT(1)]),
+             [("address_update", {"pincode": "{pin}", "address_line": "Flat 12, Green Residency, 2nd Main Road", "landmark": "City Mall"}), SLOT(1)]),
     Customer("address in pieces", "ADDRESS", "hinglish", "H.No 45, Gandhi Nagar, gali 3",
              [("address_update", {"pincode": "{pin}", "address_line": "H.No 45, Gandhi Nagar, gali 3"}), SLOT(2, "evening")],
              {"pincode": ["1234", "{pin}"], "confirm": ["parso shaam ko bhejna", "haan"]}),
     Customer("tamil address", "ADDRESS", "ta", "எண் 5, பாரதி தெரு, {pin}, விநாயகர் கோயில் அருகில்",
-             [("address_update", {"pincode": "{pin}", "address_line": "எண் 5, பாரதி தெரு"}), SLOT(1)]),
+             [("address_update", {"pincode": "{pin}", "address_line": "எண் 5, பாரதி தெரு", "landmark": "விநாயகர் கோயில்"})], {"how about": None}),
+    Customer("pays online", "NO_CASH", "hinglish", "UPI link bhej do, abhi pay karta hoon", [("prepaid_switch", {}), SLOT(2, "morning")],
+             {"how about": "nahi, parso subah aana"}),
+    Customer("cash is ready now", "NO_CASH", "ta", "பணம் ரெடி, நாளைக்கு சாயங்காலம் வாங்க", [SLOT(1, "evening")]),
+    Customer("knows the day", "LATER", "hi", "परसों सुबह ले आइए", [SLOT(2, "morning")]),
     Customer("never ordered", "NOT_ORDERED", "hi", "मैंने यह ऑर्डर नहीं किया", [("rto", {})]),
     Customer("wife ordered it", "NOT_ORDERED", "hinglish", "haan wife ne order kiya tha, kal shaam bhej do", [SLOT(1, "evening")]),
     Customer("already got it", "UNREACHABLE", "hinglish", "parcel toh mil gaya mujhe kal hi", [], silent_after=True),
@@ -116,9 +128,13 @@ def play(c: Customer, http: httpx.Client, key: str, awb: str, pin: str) -> dict:
         _, texts = post(f"/api/eval/conversations/{opened['conversation_id']}/messages", {"text": message})
         last = "\n".join(texts) or last
         asked = next((name for name, rx in ASKS if rx.search(last)), None)
-        if asked is None:
+        if asked is None or answers.get(asked) == [None]:
             break
-        queue = answers.get(asked) or ([YES[c.lang]] if asked == "confirm" else [fill(c.first)])
+        if asked == "wait":  # in the web chat the rest comes by itself. Here we have to ask
+            time.sleep(20)
+            message = "hello?"
+            continue
+        queue = answers.get(asked) or ([YES[c.lang]] if asked in ("confirm", "how about") else [fill(c.first)])
         message = fill(queue.pop(0) if len(queue) > 1 else queue[0])
     if c.silent_after and post(f"/api/eval/conversations/{opened['conversation_id']}/messages", {"text": "hello?"})[1]:
         result["problems"].append("the agent wrote again")
@@ -129,18 +145,21 @@ def play(c: Customer, http: httpx.Client, key: str, awb: str, pin: str) -> dict:
 
 
 # --------------------------------------------------------------------------- did it land in the TMS?
-def check(r: dict, raw: dict, ledger: list | None) -> None:
+def possible_dates(days_ahead: int) -> list[str]:
+    """Nobody delivers on a Sunday: then the agent proposes the day after it, or the one before."""
+    day = today_ist() + timedelta(days=days_ahead)
+    return [(day + timedelta(days=n)).isoformat() for n in ((0,) if day.weekday() != 6 else (1, -1))]
+
+
+def check(r: dict, raw: dict) -> None:
+    done = [e["event"] for e in raw["timeline"] if e["event"] != "DELIVERY_FAILED"]
+    if done != [TIMELINE[action] for action, _ in r["expect"]]:
+        r["problems"].append(f"the TMS did: {done}")
     for action, want in r["expect"]:
-        want = dict(want)
-        if "day" in want:
-            want["date"] = (today_ist() + timedelta(days=want.pop("day"))).isoformat()
-        windows = [want.pop("window")] if want.get("window") else ["morning", "afternoon", "evening"]
-        if not any(adapter.is_applied(action, {**want, "window": w}, raw) for w in windows):
-            r["problems"].append(f"the TMS does not show {action} {want} {windows if len(windows) == 1 else ''}")
-    if ledger is not None:  # only the mock can tell us how often something was written
-        done = [e["action"] for e in ledger if e["awb"] == r["awb"]]
-        if done != [a for a, _ in r["expect"]]:
-            r["problems"].append(f"writes in the TMS: {done}")
+        dates = possible_dates(want["day"]) if action == "reattempt" else [None]
+        windows = [want["window"]] if want.get("window") else ["morning", "afternoon", "evening"]
+        if not any(adapter.is_applied(action, {**want, "date": d, "window": w}, raw) for d in dates for w in windows):
+            r["problems"].append(f"the TMS does not show {action} {want}")
 
 
 def parcels_by_reason(client: TMSClient, needed: dict) -> dict:
@@ -156,7 +175,7 @@ def parcels_by_reason(client: TMSClient, needed: dict) -> dict:
     return found
 
 
-def run(url: str, tms_url: str, key: str, workers: int, ledger_url: str | None) -> list[dict]:
+def run(url: str, tms_url: str, key: str, workers: int) -> list[dict]:
     needed = defaultdict(int)
     for c in CUSTOMERS:
         needed[c.reason] += 1
@@ -176,8 +195,8 @@ def run(url: str, tms_url: str, key: str, workers: int, ledger_url: str | None) 
         try:
             pin = ""
             if "{pin}" in str(c):
-                pin = adapter.get_shipment(client, awb)["pincode"] or "600040"
-                pin = pin[:-1] + ("1" if pin[-1] != "1" else "2")  # a neighbouring pincode, so the address really changes
+                pin = adapter.get_shipment(client, awb)["address"]["pincode"]
+                pin = f"{pin[:3]}{10 + (int(pin[3:]) - 9) % 90:03}"  # a neighbour, so the address really changes. The TMS serves 010 to 099
             with httpx.Client(base_url=url, timeout=120) as http:
                 return play(c, http, key, awb, pin)
         except Exception as e:
@@ -185,11 +204,18 @@ def run(url: str, tms_url: str, key: str, workers: int, ledger_url: str | None) 
     with ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(one, jobs))
     client.limiter.limit = 25  # the customers are done: now we may use the key ourselves
-    ledger = httpx.get(ledger_url, headers={"X-API-Key": key}).json() if ledger_url else None
     for r in results:
-        if r["expect"]:
-            check(r, adapter.get_shipment(client, r["awb"])["raw"], ledger)
+        if r["log"]:
+            check(r, adapter.get_shipment(client, r["awb"]))
     return results
+
+
+def new_key(tms_url: str) -> str:
+    for _ in range(5):  # the sandbox answers with random 500s
+        r = httpx.post(f"{tms_url}/v1/sandbox/tenants", json={"name": "rehearsal"}, timeout=30)
+        if r.status_code == 201:
+            return r.json()["api_key"]
+    raise SystemExit(f"we got no sandbox key: {r.status_code} {r.text[:200]}")
 
 
 # --------------------------------------------------------------------------- start everything locally
@@ -203,41 +229,39 @@ def wait_for(url: str) -> None:
     raise SystemExit(f"{url} did not start")
 
 
-def local_servers(error_rate: float, lost_rate: float):
+def local_servers(tms_url: str, error_rate: float, lost_rate: float):
     env = {**os.environ, "MOCK_ERROR_RATE": str(error_rate), "MOCK_LOST_RESPONSE_RATE": str(lost_rate), "MOCK_RPM": "30",
-           "TMS_BASE_URL": "http://127.0.0.1:9100", "EVAL_HOOKS_ENABLED": "true",
+           "TMS_BASE_URL": tms_url, "TMS_API_KEY": "", "POLL_ENABLED": "false", "EVAL_HOOKS_ENABLED": "true",
            "DATABASE_URL": os.getenv("TEST_DATABASE_URL") or f"sqlite:///{tempfile.mktemp(suffix='.db')}"}
+    servers = [("app.main:app", "8100")] + ([("mock_tms.app:app", "9100")] if tms_url == MOCK else [])
     procs = [subprocess.Popen([sys.executable, "-m", "uvicorn", app, "--port", port, "--log-level", "warning"], env=env,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-             for app, port in (("mock_tms.app:app", "9100"), ("app.main:app", "8100"))]
-    wait_for("http://127.0.0.1:9100/docs")
-    wait_for("http://127.0.0.1:8100/healthz")
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for app, port in servers]
+    for app, port in servers:
+        wait_for(f"http://127.0.0.1:{port}/")
     return procs
+
+
+MOCK = "http://127.0.0.1:9100"
 
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--url", help="your live link (default: start the app here)")
-    ap.add_argument("--tms-url", default=os.getenv("TMS_BASE_URL", "https://d1koyi9gmfyw6w.cloudfront.net"))
-    ap.add_argument("--tms-key")
+    ap.add_argument("--sandbox", action="store_true", help="start the app here, but use the real sandbox")
+    ap.add_argument("--tms-key", help="use this key instead of a new one")
     ap.add_argument("--workers", type=int, default=4, help="customers at the same time")
     ap.add_argument("--error-rate", type=float, default=0.15)
     ap.add_argument("--lost-rate", type=float, default=0.3)
     ap.add_argument("--show", action="store_true", help="print every conversation, not only the failed ones")
     args = ap.parse_args()
 
-    procs = []
-    if args.url:
-        if not args.tms_key:
-            raise SystemExit("--url also needs --tms-key (a sandbox key; the customers' parcels are taken from it)")
-        target = (args.url.rstrip("/"), args.tms_url, args.tms_key, args.workers, None)
-    else:
-        procs = local_servers(args.error_rate, args.lost_rate)
-        target = ("http://127.0.0.1:8100", "http://127.0.0.1:9100", f"sk_rehearsal_{int(time.time())}", args.workers, "http://127.0.0.1:9100/_ledger")
+    url = (args.url or "http://127.0.0.1:8100").rstrip("/")
+    tms_url = f"{url}/demo-tms" if args.tms_key == demo.KEY else settings.tms_base_url if args.url or args.sandbox else MOCK
+    procs = [] if args.url else local_servers(tms_url, args.error_rate, args.lost_rate)
     started = time.monotonic()
     try:
-        results = run(*target)
+        results = run(url, tms_url, args.tms_key or new_key(tms_url), args.workers)
     finally:
         [p.terminate() for p in procs]
 

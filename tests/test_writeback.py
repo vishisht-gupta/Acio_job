@@ -5,6 +5,8 @@ import time
 from collections import Counter
 from datetime import timedelta
 
+import pytest
+
 from app import db, jobs, outbox
 from app.agent import orchestrator
 from app.config import settings
@@ -33,7 +35,7 @@ def test_lost_answer_is_found_by_reading_the_shipment(app_client, tms_key):
 
 def test_lost_answers_on_address_and_new_date(app_client, tms_key):
     mock.CHAOS["lost_response_rate"] = 1.0
-    cid, _ = chat(app_client, "DLV100001", tms_key, "Flat 9, Lake Road, Adyar, Chennai 600020 near Ganesh temple", "yes")
+    cid, _ = chat(app_client, "DLV100001", tms_key, "Flat 9, Lake Road, Adyar, Chennai 600020 near Ganesh temple, come tomorrow evening", "yes")
     assert [w["action"] for w in writes(tms_key)] == ["address_update", "reattempt"]  # once each, in this order
     assert conv(cid).state == "RESOLVED"
 
@@ -41,28 +43,10 @@ def test_lost_answers_on_address_and_new_date(app_client, tms_key):
 def test_address_fix_costs_five_tms_calls(app_client, tms_key):
     """30 calls a minute is not much. Start: shipment + event. Then: serviceability, address, new date."""
     from app.models import TmsCall
-    chat(app_client, "DLV100001", tms_key, "Flat 9, Lake Road, Adyar, Chennai 600020 near Ganesh temple", "yes")
+    chat(app_client, "DLV100001", tms_key, "Flat 9, Lake Road, Adyar, Chennai 600020 near Ganesh temple", "yes", "yes")
+    assert len(writes(tms_key)) == 2
     with db.SessionLocal() as s:
         assert s.query(TmsCall).count() == 5
-
-
-def test_write_is_recognised_even_under_unknown_field_names(app_client, tms_key, monkeypatch):
-    """The sandbox docs are thin. If the shipment shows our date in a field we don't know, the fingerprint finds it."""
-    monkeypatch.setitem(adapter.WHERE, "reattempt", adapter.re.compile("a_name_that_does_not_exist"))
-    mock.CHAOS["lost_response_rate"] = 1.0
-    cid, _ = agree(app_client, "DLV100000", tms_key)
-    assert len(writes(tms_key)) == 1 and conv(cid).state == "RESOLVED"
-
-
-def test_unknown_change_is_never_sent_again(app_client, tms_key, monkeypatch):
-    """The shipment changed, but not to what we asked for: maybe our write, maybe not. A person decides."""
-    monkeypatch.setattr(adapter, "build_write", lambda action, awb, payload: (
-        "POST", f"/v1/shipments/{awb}/reattempt", {"date": "2099-01-01", "slot": "morning"}))
-    mock.CHAOS["lost_response_rate"] = 1.0
-    cid, reply = agree(app_client, "DLV100000", tms_key)
-    due_now(cid), jobs.tick(), due_now(cid), jobs.tick()
-    assert len(writes(tms_key)) == 1
-    assert items(cid)[0].status == "failed" and conv(cid).needs_attention and conv(cid).mode == "human"
 
 
 def test_tms_that_shows_an_old_copy(app_client, tms_key):
@@ -166,7 +150,7 @@ def _stuck(app_client, tms_key, awb):
 def test_crash_after_the_write_landed_does_not_send_again(app_client, tms_key):
     cid = _stuck(app_client, tms_key, "DLV100008")
     p = items(cid)[0].payload
-    TMSClient(tms_key).write("POST", "/v1/shipments/DLV100008/reattempt", {"date": p["date"], "slot": p["window"]}, "the lost one")
+    adapter.write_action(TMSClient(tms_key), "reattempt", "DLV100008", p, "the lost one")
     assert jobs.tick()["writes_finished"] == 1
     assert len(writes(tms_key)) == 1 and conv(cid).state == "RESOLVED"
 
@@ -233,10 +217,10 @@ def test_chaos_every_parcel_gets_exactly_one_reschedule(app_client, tms_key):
 
 # ------------------------------------------------------------------ refusals and changes
 def test_refused_write_goes_to_a_person_and_can_come_back(app_client, tms_key, monkeypatch):
-    monkeypatch.setattr(adapter, "build_write", lambda a, awb, p: ("POST", f"/v1/shipments/{awb}/reattempt", {}))  # -> 422
+    monkeypatch.setattr(adapter, "build_write", lambda a, awb, p: (f"/v1/shipments/{awb}/reattempt", {}))  # -> 422
     cid, reply = agree(app_client, "DLV100000", tms_key)
     assert "team" in reply and conv(cid).mode == "human" and conv(cid).needs_attention
-    monkeypatch.undo()
+    assert "BAD_SLOT" in items(cid)[0].last_error and items(cid)[0].sends == 1  # asking again would not help
 
 
 def test_change_after_done_is_a_new_decision_with_a_new_key(app_client, tms_key):
@@ -260,27 +244,64 @@ def test_idempotency_key():
     assert key(1, {"date": "2026-12-22"}) != key(2, {"date": "2026-12-22"})
 
 
-def test_stored_fingerprint_has_no_personal_data(app_client, tms_key):
-    cid, _ = agree(app_client, "DLV100000", tms_key)
+# ------------------------------------------------------------------ does the shipment show our change?
+@pytest.mark.parametrize("action, payload", [
+    ("reattempt", {"date": "2026-12-24", "window": "evening", "note": "Customer asks: please call before coming."}),
+    ("address_update", {"address_line": "Flat 9, Lake Road", "pincode": "600020", "city": None, "landmark": None}),
+    ("address_update", {"address_line": "Flat 9, Lake Road", "pincode": "600020", "city": "Chennai", "landmark": "Ganesh temple"}),
+    ("prepaid_switch", {}), ("rto", {"reason": "Customer does not want it"}), ("opt_out", {})])
+def test_every_write_can_be_seen_afterwards(tms_key, action, payload):
+    client = TMSClient(tms_key)
+    assert not adapter.is_applied(action, payload, adapter.get_shipment(client, "DLV100001"))
+    answer = adapter.write_action(client, action, "DLV100001", payload, "k1")
+    assert adapter.is_applied(action, payload, answer) and adapter.is_applied(action, payload, adapter.get_shipment(client, "DLV100001"))
+
+
+def test_another_change_is_not_ours(tms_key):
+    client = TMSClient(tms_key)
+    adapter.write_action(client, "reattempt", "DLV100001", {"date": "2026-12-24", "window": "morning"}, "k1")
+    adapter.write_action(client, "address_update", "DLV100001", {"address_line": "Flat 9, Lake Road", "pincode": "600020"}, "k2")
+    raw = adapter.get_shipment(client, "DLV100001")
+    assert not adapter.is_applied("reattempt", {"date": "2026-12-24", "window": "evening"}, raw)
+    assert not adapter.is_applied("address_update", {"address_line": "Flat 9, Lake Road", "pincode": "600020", "landmark": "Ganesh temple"}, raw)
+
+
+# ------------------------------------------------------------------ STOP: the TMS refuses every write after it
+def test_stop_waits_for_what_was_agreed_before(app_client, tms_key, monkeypatch):
+    monkeypatch.setattr(settings, "eval_patience", 0)
+    cid, _ = start(app_client, "DLV100004", tms_key)
+    say(app_client, cid, "tomorrow evening")
+    tms_down()
+    say(app_client, cid, "yes"), say(app_client, cid, "STOP")
+    tms_up()
+    assert [(i.action, i.status) for i in items(cid)] == [("reattempt", "pending"), ("opt_out", "pending")]
+    due_now(cid)
+    with db.SessionLocal() as s:  # the booking has to wait a little longer. Then the STOP waits too: the TMS would refuse the booking after it
+        s.query(OutboxItem).filter_by(action="reattempt").update({"next_attempt_at": utcnow() + timedelta(minutes=5)})
+        s.commit()
+    jobs.tick()
     with db.SessionLocal() as s:
-        before = str(s.query(OutboxItem).filter_by(conversation_id=cid).one().before)
-    assert "customer.phone" in before and "Rahul" not in before and "98" + "x" not in before
+        assert writes(tms_key) == [] and jobs.seconds_until_due(s) > 200  # and nobody asks the database every second until then
+    for _ in range(3):
+        due_now(cid), jobs.tick()
+    assert [w["action"] for w in writes(tms_key)] == ["reattempt", "opt_out"] and conv(cid).state == "RESOLVED"
+    assert events(cid).count("MSG_OUT") == 4  # opening, plan, "saving it", "stopped". Nothing after the STOP
 
 
-# ------------------------------------------------------------------ how a shipment is compared
-def test_compare_verdicts():
-    want = {"date": "2026-12-24", "window": "evening"}
-    before = {"status": "NDR", "reattempt": None}
-    fp = adapter.fingerprint(before)
-    verdict = lambda after: adapter.compare("reattempt", want, fp, after)
-    assert verdict({"status": "RESCHEDULED", "reattempt": {"date": "2026-12-24", "slot": "evening"}}) == "applied"
-    assert verdict({"status": "NDR", "reattempt": None, "history": [{"note": "moved to 24-12-2026"}]}) == "applied"
-    assert verdict(before) == "unchanged"
-    assert verdict({"status": "OUT_FOR_DELIVERY", "reattempt": None}) == "unclear"
-    assert verdict({**before, "request_id": "abc"}) == "unchanged"  # changes on every call, says nothing
+def test_stop_reaches_the_tms_even_if_it_is_down_at_first(app_client, tms_key, monkeypatch):
+    monkeypatch.setattr(settings, "eval_patience", 0)
+    cid, _ = start(app_client, "DLV100004", tms_key)
+    tms_down()
+    assert "unsubscribe" in "".join(say(app_client, cid, "STOP")) and writes(tms_key) == []
+    tms_up(), due_now(cid), jobs.tick()
+    assert [w["action"] for w in writes(tms_key)] == ["opt_out"] and conv(cid).state == "OPTED_OUT"
 
 
-def test_already_applied_is_not_guessed_from_similar_words():
-    assert adapter.is_applied("rto", {}, {"status": "NDR", "rto_address": "Warehouse 5", "return_policy": "7 days"}) is False
-    assert adapter.is_applied("rto", {}, {"status": "RTO_INITIATED"}) is True
-    assert adapter.is_applied("prepaid_switch", {}, {"payment_mode": "COD", "payment_status": "pending"}) is False
+def test_stop_in_another_app_before_our_write(app_client, tms_key):
+    """The customer has blocked us somewhere else since the chat began. The TMS says 409, and a person takes over."""
+    cid, _ = start(app_client, "DLV100004", tms_key)
+    say(app_client, cid, "tomorrow evening")
+    mock.tenants[tms_key].shipments["DLV100004"]["opted_out"] = True
+    reply = say(app_client, cid, "yes")
+    assert "team" in "".join(reply) and writes(tms_key) == []
+    assert conv(cid).mode == "human" and "OPTED_OUT" in items(cid)[0].last_error

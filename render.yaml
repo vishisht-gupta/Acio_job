@@ -9,13 +9,14 @@ services:
     healthCheckPath: /healthz       # does not touch the database
     envVars:
       - { key: PYTHON_VERSION, value: 3.12.8 }
-      - { key: DATABASE_URL, sync: false }        # Neon: use the POOLED connection string
+      - { key: DATABASE_URL, sync: false }        # Neon: use the POOLED connection string. For a first try: sqlite:///./ndr_rescue.db
+      - { key: TMS_API_KEY, sync: false }         # python scripts/tms_doctor.py creates one
       - { key: SECRET_KEY, generateValue: true }
       - { key: WEBHOOK_SECRET, generateValue: true }
-      - { key: TMS_API_KEY, sync: false }
       - { key: EVAL_HOOKS_ENABLED, value: "true" }
       - { key: POLL_ENABLED, value: "true" }
-      - { key: PUBLIC_BASE_URL, sync: false }     # https://<your service>.onrender.com
-      - { key: LLM_BASE_URL, sync: false }
-      - { key: LLM_API_KEY, sync: false }
-      - { key: LLM_MODEL, sync: false }
+      - { key: DAY_STARTS_AT, value: "0" }        # nobody in the sandbox is real, so nobody is woken up. A real pilot: 9 and 21
+      - { key: DAY_ENDS_AT, value: "24" }
+      - { key: DEMO_TMS, value: "true" }          # a demo TMS inside the app, see app/tms/demo.py
+      # Add these in the dashboard if you want a language model: LLM_BASE_URL, LLM_API_KEY and LLM_MODEL.
+      # And TMS_BASE_URL, if the sandbox moves again

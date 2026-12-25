@@ -12,17 +12,17 @@ function ago(iso) {
 
 // ---------------------------------------------------------------- plain words for what the server sends
 const LANGUAGE = { en: 'English', hinglish: 'Hinglish', hi: 'Hindi', ta: 'Tamil' };
-const REASON = { UNREACHABLE: 'Customer unreachable', ADDRESS: 'Address problem', NOT_ORDERED: 'Says not ordered', REFUSED: 'Refused at the door', OTHER: 'Other reason' };
+const REASON = { UNREACHABLE: 'Customer unreachable', ADDRESS: 'Address problem', NOT_ORDERED: 'Says not ordered', REFUSED: 'Refused at the door', NO_CASH: 'Cash not ready', LATER: 'Asked for a later day', OTHER: 'Other reason' };
 const STATE = {  // text, colour
   RESOLVED: ['Rescued', '#1a7a48'], RTO_CONFIRMED: ['Return confirmed', '#b06a00'], WRITING_BACK: ['Updating the TMS', '#1b4f8f'], CONFIRMING: ['Waiting for a yes', '#5a8fd0'],
-  COLLECTING: ['Talking', '#9dbfe6'], AWAITING_REPLY: ['No answer yet', '#aab4bd'], CLOSED_NO_REPLY: ['Never answered', '#6f7b86'], OPTED_OUT: ['Opted out', '#7a4b8f'],
+  COLLECTING: ['Talking', '#9dbfe6'], AWAITING_REPLY: ['No answer yet', '#aab4bd'], CLOSED_NO_REPLY: ['No reply', '#6f7b86'], OPTED_OUT: ['Opted out', '#7a4b8f'],
   CLOSED_ABUSE: ['Closed, abusive', '#b3261e'], SUPERSEDED: ['Replaced by a newer chat', '#dfe4e8'],
 };
-const ACTION = { reattempt: 'New delivery date', address_update: 'New address', prepaid_switch: 'Online payment', rto: 'Return to the brand' };
+const ACTION = { reattempt: 'New delivery date', address_update: 'New address', prepaid_switch: 'Online payment', rto: 'Return to the brand', opt_out: 'Opt-out' };
 const WINDOW = { morning: 'morning, 9 to 12', afternoon: 'afternoon, 12 to 4', evening: 'evening, 4 to 8' };
 const PERSON = {  // why somebody should look at this chat
   ATTEMPT_DISPUTED: 'Says nobody came', COMPLAINT: 'Is angry', HUMAN_REQUESTED: 'Wants to talk to a person', ABUSE: 'Was abusive', NOT_UNDERSTOOD: 'Agent did not understand', PINCODE_IN_OTHER_REGION: 'New address is far away',
-  PINCODE_NOT_IN_DIRECTORY: 'Unknown pincode', ADDRESS_SAID_TO_BE_CORRECT: 'Says the address is right', ADDRESS_NOT_GIVEN: 'Did not send the new address', SAYS_ALREADY_RECEIVED: 'Says it was delivered', SAYS_ALREADY_PAID: 'Says it is paid',
+  NO_REPLY: 'Does not reply, please call', NO_DAY_AGREED: 'No day agreed yet', ADDRESS_SAID_TO_BE_CORRECT: 'Says the address is right', ADDRESS_NOT_GIVEN: 'Did not send the new address', SAYS_ALREADY_RECEIVED: 'Says it was delivered', SAYS_ALREADY_PAID: 'Says it is paid',
   QUESTION_FOR_TEAM: 'Asked a question', PARCEL_DAMAGED: 'Parcel damaged or wrong', WANTS_TO_COLLECT_IT: 'Wants to collect it', RETURN_NEEDS_A_PERSON: 'Wants to return it',
   ADDRESS_CHANGE_NEEDS_A_PERSON: 'Wants another address', TMS_WRITE_FAILED: 'TMS update failed', CHANGE_DURING_WRITE: 'Changed their mind', NOTE_AFTER_BOOKING: 'Note for the courier',
   WANTS_DELIVERY_AFTER_RETURN: 'Wants it after all', WROTE_AFTER_STOP: 'Wrote again after STOP',
@@ -30,7 +30,8 @@ const PERSON = {  // why somebody should look at this chat
 const WROTE = {
   ask_date: 'asked for a day', ask_window: 'asked for a time', ask_address: 'asked for the address', ask_rest: 'asked for the rest of the address', ask_pincode: 'asked for the pincode', ask_change: 'asked what to change',
   ask_refusal_reason: 'asked why it was refused', not_ordered_check: 'asked whether they ordered it', offer_prepaid: 'offered online payment', no_location: 'asked to type the address',
-  bad_pincode: 'said that this pincode doesn\'t look right', not_serviceable: 'said that we don\'t deliver to this pincode', today_not_possible: 'said that today is too late', date_too_far: 'said that this day is too far away',
+  bad_pincode: 'said that this pincode doesn\'t look right', not_serviceable: 'said that we don\'t deliver to this pincode', today_not_possible: 'said that today is too late', no_sunday: 'said that we don\'t deliver on Sundays', date_too_far: 'said that this day is too far away',
+  propose_slot: 'proposed a day', deliver_or_return: 'asked: deliver it or send it back?', line_payment_link: 'sent the payment link again',
   confirm: 'showed the plan and asked for a yes', confirm_rto: 'asked whether to send it back', ask_yes_no: 'asked for a yes again', no_hurry: 'said that there is no hurry',
   done: 'told the customer that it is booked', done_rto: 'told the customer that it goes back', already_done: 'repeated what is booked', already_rto: 'said that it is already cancelled', reminder: 'sent the reminder',
   writeback_pending: 'said that the update takes a moment', writeback_failed: 'said that the team will confirm', stopped: 'confirmed the opt-out', no_refunds: 'said that it can\'t promise refunds or discounts',
@@ -47,7 +48,7 @@ const HEARD = {
   ask_team: 'has a question', date_today: 'today', any_day: 'any day', date_rejected: 'not that day', window_any: 'any time', window_rejected: 'not that time', same_pincode: 'same pincode',
 };
 const FOUND = { address_line: 'an address', pincode: 'a pincode', landmark: 'a landmark', alt_phone: 'a phone number', leave_with: 'who can take it' };
-const READBACK = { applied: 'the change is there, so we don\'t send it again', unchanged: 'no change yet, so we may send it again', unclear: 'something else changed, a person has to look' };
+const READBACK = { applied: 'the change is there, so we don\'t send it again', unchanged: 'no change yet, so we may send it again' };
 const HOW = { response: 'the TMS said so', readback: 'found by looking at the shipment', already_in_tms: 'it was there already, nothing sent' };
 
 const EVENT = {  // text, look: good | bad | look | minor
@@ -74,7 +75,7 @@ const EVENT = {  // text, look: good | bad | look | minor
   RESOLVED: () => ['Finished', 'good'],
   HANDED_TO_OPS: () => ['Handed to a person', 'bad'],
   REMINDER_SENT: () => ['Reminder sent, the only one'],
-  CLOSED_NO_REPLY: () => ['Closed, never answered'],
+  CLOSED_NO_REPLY: () => ['No reply, the desk takes over'],
   CALL_STARTED: () => ['Calling the customer'],
   CALL_ANSWERED: () => ['Customer picked up', 'good'],
   CALL_DECLINED: () => ['Customer declined the call'],
@@ -104,12 +105,33 @@ const act = (fn) => async (event) => {
   try { await fn(event); await refresh(); } catch (err) { alert(err.message); }
 };
 
+let me = {};
 function showLogin() { $('login').hidden = false; $('app').hidden = true; }
 async function showApp() {
+  const [who, brands] = await Promise.all([api('/me'), api('/brands')]);
+  me = who;
   $('login').hidden = true; $('app').hidden = false;
-  const brands = await api('/brands');
   $('fBrand').innerHTML = '<option value="">Every brand</option>' + brands.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
+  offerParcels(Object.entries(me.demo_parcels));
   refresh();
+}
+const CODES = { CUSTOMER_NOT_REACHABLE: 'Customer unreachable', ADDRESS_ISSUE: 'Address problem', COD_NOT_READY: 'Cash not ready', CUSTOMER_REFUSED: 'Refused at the door', FUTURE_DELIVERY_REQUESTED: 'Asked for a later day' };
+/** Before a chat is picked: parcels for everybody who wants to play the customer. */
+function offerParcels(parcels) {
+  $('awbs').innerHTML = me.only_demo ? parcels.map(([awb, about]) => `<option value="${awb}">${esc(about)}</option>`).join('') : '';
+  if (selected || !(parcels.length || me.sandbox)) return;
+  $('detail').innerHTML = `<div class="try"><h2>Play the customer</h2>
+    <p>Start a chat here, press “Open customer chat” and answer in English, Hinglish, Hindi or Tamil. This window shows what the agent does with it.</p>
+    ${me.sandbox ? `<form id="testParcel"><select name="reason_code" aria-label="Why the delivery failed">${options(CODES)}</select>
+      <select name="language" aria-label="Language of the first message"><option value="">Language unknown</option><option value="en">English</option><option value="hi">Hindi</option><option value="ta">Tamil</option></select>
+      <button class="primary">New parcel in the sandbox</button></form>
+      ${parcels.length ? '<p>Or take a demo parcel. These use a small TMS inside this app.</p>' : ''}` : ''}
+    ${parcels.map(([awb, about]) => `<button data-awb="${awb}"><b>${awb}</b>${esc(about)}</button>`).join('')}</div>`;
+  document.querySelectorAll('[data-awb]').forEach((button) => { button.onclick = act(() => startChat(button.dataset.awb, 'demo')); });
+  if (me.sandbox) $('testParcel').onsubmit = act(async (event) => {
+    const { awb } = await api('/test-parcel', 'POST', Object.fromEntries([...new FormData(event.target)].filter(([, v]) => v)));
+    await startChat(awb);
+  });
 }
 $('loginForm').onsubmit = async (e) => {
   e.preventDefault();
@@ -137,7 +159,7 @@ async function loadResults() {
        <li>TMS updates waiting <b>${m.writeback_pending}</b>, failed <b>${m.writeback_failed}</b></li>`;
   $('personCount').textContent = m.needs_attention;
   $('tms').className = 'tms' + (m.tms.down ? ' down' : '');
-  $('tms').textContent = m.tms.down ? 'TMS is down. Updates are stored and will be sent later' : `TMS ok, ${m.tms.calls_last_minute} calls in the last minute (${m.tms.limit} allowed)`;
+  $('tms').textContent = m.tms.down ? 'TMS is down. Updates are stored and will be sent later' : `${me.only_demo ? 'Demo TMS' : 'TMS'} ok, ${m.tms.calls_last_minute} calls in the last minute (${m.tms.limit} allowed)`;
 }
 
 // ---------------------------------------------------------------- list
@@ -175,9 +197,9 @@ async function loadDetail() {
   const c = await api('/conversations/' + selected);
   const fresh = JSON.stringify(c);
   if (fresh === drawn.json) return;
-  if (c.id !== drawn.id || c.mode !== drawn.mode || c.state !== drawn.state || c.needs_attention !== drawn.attention) drawFrame(c);  // the reply box stays untouched while somebody types
+  if (c.id !== drawn.id || c.mode !== drawn.mode || c.state !== drawn.state || c.needs_attention !== drawn.attention || c.payment_mode !== drawn.payment) drawFrame(c);  // the reply box stays untouched while somebody types
   drawContent(c);
-  drawn = { id: c.id, mode: c.mode, state: c.state, attention: c.needs_attention, json: fresh };
+  drawn = { id: c.id, mode: c.mode, state: c.state, attention: c.needs_attention, payment: c.payment_mode, json: fresh };
 }
 
 function drawFrame(c) {
@@ -185,8 +207,8 @@ function drawFrame(c) {
   $('detail').innerHTML = `
     <div class="label">
       <div><div class="barcode" style="${barcode(c.awb)}"></div><div class="awb">${esc(c.awb)}</div></div>
-      <div><b>${esc(c.customer || 'Unknown name')}</b><small>${esc(c.phone)}</small><small>${esc(c.brand_id)}, order ${esc(c.order_ref || 'unknown')}</small></div>
-      <div><small>Cash on delivery</small><span class="cod">${c.cod_amount ? rupees(c.cod_amount) : 'none'}</span></div>
+      <div><b>${esc(c.customer || 'Unknown name')}</b><small>${esc(c.phone)}${c.demo ? ', demo parcel' : ''}</small><small>${esc(c.brand_id)}, ${esc(c.item || 'unknown item')}</small></div>
+      <div><small>${{ PREPAID: 'Paid online', PREPAID_PENDING: 'Payment link sent' }[c.payment_mode] ?? 'Cash on delivery'}</small><span class="cod">${c.cod_amount ? rupees(c.cod_amount) : 'none'}</span></div>
       <div><b>${REASON[c.reason] ?? ''}</b><small class="state" style="--c:${STATE[c.state]?.[1]}">${STATE[c.state]?.[0] ?? c.state}</small>${c.needs_attention ? `<mark style="background:var(--tape)">${PERSON[c.attention_reason] ?? 'Needs a person'}</mark>` : ''}</div>
       <div class="actions">
         ${c.needs_attention ? '<button data-do="handled">Mark as handled</button>' : ''}
@@ -217,8 +239,8 @@ function drawContent(c) {
   if (atBottom) box.scrollTop = box.scrollHeight;
 
   const plan = s.goal === 'return' ? [['Decision', 'Send it back'], ['Because', words(s.return_reason)]] : [
-    ['Day', s.date && day(s.date)], ['Time', s.window && WINDOW[s.window] + (s.proposed ? ' (our suggestion)' : '')], ['New address', s.address_line], ['Pincode', s.pincode], ['Landmark', s.landmark],
-    ['Payment', s.prepaid && 'online instead of cash'], ['New phone', s.alt_phone], ['May hand it to', s.leave_with], ['Courier', s.call_first && 'call before coming']];
+    ['Day', s.date && day(s.date) + (c.day_is_open ? ' (proposed, no answer yet)' : '')], ['Time', s.window && WINDOW[s.window] + (s.proposed ? ' (our suggestion)' : '')], ['New address', s.address_line], ['Pincode', s.pincode], ['Landmark', s.landmark ?? (s.address_line && c.address?.landmark)],
+    ['Payment', (s.prepaid || c.payment_mode === 'PREPAID_PENDING') && 'online instead of cash'], ['New phone', s.alt_phone], ['May hand it to', s.leave_with], ['Courier', s.call_first && 'call before coming']];
   $('plan').innerHTML = plan.filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('') || '<dd class="quiet">Nothing yet</dd>';
 
   const status = { confirmed: 'done', failed: 'failed', pending: 'waiting', in_flight: 'being sent', superseded: 'replaced' };
@@ -230,7 +252,8 @@ function drawContent(c) {
 }
 
 // ---------------------------------------------------------------- buttons at the top
-$('startForm').onsubmit = act(async () => { selected = (await api('/start', 'POST', { awb: $('startAwb').value.trim() })).conversation_id; $('startAwb').value = ''; });
+const startChat = async (awb, tms_api_key) => { selected = (await api('/start', 'POST', { awb, tms_api_key })).conversation_id; };
+$('startForm').onsubmit = act(async () => { await startChat($('startAwb').value.trim()); $('startAwb').value = ''; });
 $('sync').onclick = act(() => api('/tick', 'POST'));
 $('remind').onclick = act(async () => { const r = await api('/tick?force_reminders=true', 'POST'); alert(r.reminders_sent ? `${r.reminders_sent} reminders sent` : 'Nobody is waiting for a reminder'); });
 
@@ -256,7 +279,7 @@ $('brandClose').onclick = () => $('brandsDialog').close();
 form.onsubmit = async (e) => {
   e.preventDefault();
   const picked = new FormData(form), brand = brands.find((b) => b.id === $('brandPick').value);
-  const config = { ...brand.config, tone: picked.get('tone'), default_language: picked.get('default_language'), default_window: picked.get('default_window'), max_reschedule_days: Number(picked.get('max_reschedule_days')),
+  const config = { ...brand.config, tone: picked.get('tone'), default_language: picked.get('default_language'), default_window: picked.get('default_window'),
     allowed_actions: picked.getAll('allowed_actions'), languages: picked.getAll('languages'), voice_call: picked.has('voice_call') };
   try { await api('/brands/' + encodeURIComponent(brand.id), 'PUT', { config }); brand.config = config; $('brandMessage').className = ''; $('brandMessage').textContent = 'Brand saved. It counts from the next message.'; }
   catch (err) { $('brandMessage').className = 'error'; $('brandMessage').textContent = err.message; }

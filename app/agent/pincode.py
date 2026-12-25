@@ -1,10 +1,10 @@
 """Pincode checks (M3, and the serviceability bonus).
 
-1. Does it exist? data/pincodes.txt has every pincode of India Post with its district and state.
-2. Is it far from the old address? The first three digits are the India Post sorting district. If they differ,
-   we show the customer both places before they confirm, and ops get a flag.
-3. Do we deliver there? The TMS knows best. If it can't tell us, we use data/unserviceable_pincodes.txt
-   (if there is one), and otherwise assume yes: a wrong "no" would lose a parcel we could have saved.
+1. Do we deliver there? Only the TMS knows (GET /v1/pincodes/...), and it refuses an address with any other pincode.
+2. Does it exist? data/pincodes.txt has every pincode of India Post with its district and state. We use it for the names
+   of places, to tell a typo from an area we don't serve, and when the TMS is down.
+3. Is it far from the old address? The first three digits are the India Post sorting district. If they differ, we show
+   the customer both places before they confirm, and ops get a flag.
 """
 import functools
 from pathlib import Path
@@ -27,12 +27,6 @@ def _directory() -> dict[str, tuple[str, str]]:
     return places
 
 
-@functools.cache
-def _no_delivery() -> frozenset[str]:
-    path = DATA / "unserviceable_pincodes.txt"
-    return frozenset(path.read_text(encoding="utf-8").split()) if path.exists() else frozenset()
-
-
 def exists(pin: str | None) -> bool:
     return pin in _directory()
 
@@ -43,10 +37,14 @@ def place(pin: str | None) -> str:
     return district if state in district else f"{district}, {state}"
 
 
+def district(pin: str) -> str | None:
+    return _directory().get(pin, ("", ""))[1] or None
+
+
 def is_far(pin: str, original: str | None) -> bool:
-    return exists(original) and pin[:3] != original[:3]
+    return bool(original) and pin[:3] != original[:3]
 
 
-def serviceable(pin: str, client: TMSClient) -> bool:
-    answer = adapter.check_serviceable(client, pin)
-    return pin not in _no_delivery() if answer is None else answer
+def serviceable(pin: str, client: TMSClient) -> bool | None:
+    """None: the TMS is down. Then a pincode that exists has to be good enough, and the write will tell."""
+    return adapter.check_serviceable(client, pin)

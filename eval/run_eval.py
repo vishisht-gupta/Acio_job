@@ -1,20 +1,19 @@
-"""G1: replay sample conversations through the real agent and score the outcome.
+"""G1: play the 300 sample conversations of the pilot pack and compare what happened with the expected outcome.
 
-Usage:
-    python -m eval.run_eval --file path/to/sample_conversations.json [--limit 50] [--no-auto-confirm]
+    python -m eval.run_eval --file path/to/sample_conversations.jsonl
 
-For each sample conversation we:
-  1. create a shipment + NDR event in an in-process mock TMS (same reason, same language),
-  2. play ONLY the customer's turns into /api/eval (the same code path the graders use),
-  3. if the agent is waiting for a final YES, send one (unless --no-auto-confirm), because the
-     sample transcripts were written against a different agent and may not confirm at the same moment,
-  4. compare the outcome with the gold label.
-
-Outputs eval/report.md + eval/report.json: accuracy overall / per language / per reason, a confusion
-matrix, Rs. cost per rescued shipment, and the whole conversation for every mistake.
-
-The loader accepts several common field names. If it can't find the fields, it prints the keys of
-the first record so you can map them in FIELD_* below.
+Each customer gets a fresh failed delivery in a local mock of the TMS, writes exactly the messages from the file through
+the test hooks, and nothing else. Then we look at the TMS and at the chat, not at what the agent says about itself:
+    reattempt        the right day and time are booked, once (a Sunday becomes the next possible day)
+    address_update   exactly this house, landmark and pincode; a wrong pincode was sent back to the customer
+    prepaid          the payment is switched and the customer has the payment link
+    rto              the return is confirmed
+    opt_out          the TMS knows, one confirmation, then silence
+    no_reply         one reminder, then the chat is on the list of the ops team
+    close_politely   polite end with a way to reach the team; redirect: back to the delivery
+    no_promise       "we can't", then: deliver it again or send it back?
+In every case the TMS must show no other change. Writes eval/report.md: results per outcome, reason and language, the
+cost per rescued shipment, and the whole chat for every mistake.
 """
 import argparse
 import json
@@ -22,198 +21,137 @@ import logging
 import os
 import sys
 import tempfile
-from collections import Counter, defaultdict
+from collections import defaultdict
+from datetime import timedelta
+from pathlib import Path
 
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{tempfile.mktemp(suffix='.db')}")
-os.environ["EVAL_HOOKS_ENABLED"] = "true"
-os.environ["SCHEDULER_ENABLED"] = "false"
+os.environ.update(DATABASE_URL=f"sqlite:///{tempfile.mktemp(suffix='.db')}", EVAL_HOOKS_ENABLED="true", SCHEDULER_ENABLED="false",
+                  DAY_STARTS_AT="0", DAY_ENDS_AT="24")
 
-FIELD_ID = ("id", "conversation_id", "sample_id", "conv_id")
-FIELD_LANG = ("language", "lang", "customer_language", "locale")
-FIELD_REASON = ("ndr_reason", "reason", "reason_code", "failure_reason", "ndr_reason_code", "ndr_type")
-FIELD_TURNS = ("messages", "turns", "conversation", "transcript", "dialogue", "chat")
-FIELD_GOLD = ("gold_outcome", "expected_outcome", "gold", "outcome", "label", "expected", "resolution")
-CUSTOMER_ROLES = {"customer", "user", "human", "buyer", "client", "consignee", "cust"}
-ROLE_KEYS = ("role", "speaker", "from", "sender", "author", "who")
-TEXT_KEYS = ("text", "message", "content", "body", "utterance")
+from fastapi.testclient import TestClient
 
-YES_BY_LANG = {"en": "yes", "hinglish": "haan", "hi": "हाँ", "ta": "ஆம்"}
-LANG_NORMALISE = {"english": "en", "en": "en", "hindi": "hi", "hi": "hi", "hinglish": "hinglish", "tamil": "ta",
-                  "ta": "ta", "hi-latn": "hinglish", "tanglish": "ta"}
-PEOPLE = {"en": ("Sneha Rao", "Karnataka", "560034"), "hinglish": ("Rahul Sharma", "Delhi", "110017"),
-          "hi": ("Amit Verma", "Uttar Pradesh", "226010"), "ta": ("Priya Iyer", "Tamil Nadu", "600040")}
+from app import db, jobs
+from app.agent import days, safety
+from app.agent.templates import T
+from app.config import settings
+from app.main import app
+from app.models import Conversation, LlmCall, Message
+from app.tms import client as tms_client
+from mock_tms import app as mock
 
-
-def first(d: dict, keys, default=None):
-    for k in keys:
-        if isinstance(d, dict) and d.get(k) not in (None, ""):
-            return d[k]
-    return default
+KEY = "eval"
+PINCODES = {"Delhi": "110017", "Mumbai": "400013", "Pune": "411047", "Lucknow": "226010", "Hyderabad": "500032", "Bengaluru": "560034",
+            "Chennai": "600040", "Coimbatore": "641012", "Patna": "800012", "Jaipur": "302018"}
+RESCUES = ("reattempt", "address_update", "prepaid")
+REMARKS = {code: remark for code, remark in mock.REASONS.values()}
 
 
-def normalise_gold(g) -> str:
-    if isinstance(g, dict):
-        g = first(g, ("type", "outcome", "action", "label", "result", "status"), "")
-    t = str(g or "").lower()
-    if any(w in t for w in ("opt", "stop", "unsubscribe")):
-        return "OPTED_OUT"
-    if "prepaid" in t or "online" in t:
-        return "PREPAID_SWITCH"
-    if "address" in t:
-        return "ADDRESS_UPDATED"
-    if any(w in t for w in ("rto", "return", "cancel")):
-        return "RTO_CONFIRMED"
-    if any(w in t for w in ("reschedul", "reattempt", "re-attempt", "slot", "redeliver")):
-        return "REATTEMPT_SCHEDULED"
-    return "NO_OUTCOME"
+def play(c: TestClient, i: int, sample: dict) -> dict:
+    """-> {"sample", "chat": messages, "shipment", "changes": what the TMS did after the failed delivery, "conv"}"""
+    awb = f"EVAL{i:04d}"
+    mock.tenants[KEY].add({
+        "ndr_id": f"E{i}", "awb": awb, "brand": sample["brand"], "reason_code": sample["reason_code"], "courier_remark": REMARKS[sample["reason_code"]],
+        "attempt_no": 1, "attempted_at": "2026-12-24T10:00:00.000Z", "payment_mode": "COD", "cod_amount": 799,
+        "customer": {"name": "Asha Rao", "phone": f"9{i:09d}", "preferred_language": None},  # the agent has to notice the language itself
+        "address": {"line1": "1, Test Street", "city": sample["city"], "pincode": PINCODES[sample["city"]]}, "items": [{"sku": "S1", "name": "Kurta", "qty": 1}]})
+    cid = c.post("/api/eval/conversations", json={"awb": awb, "tms_api_key": KEY}).json()["conversation_id"]
+    say = lambda text: c.post(f"/api/eval/conversations/{cid}/messages", json={"text": text}).json()["messages"]
+    for text in sample["customer_turns"]:
+        say(text)
+    if sample["gold"]["action"] == "opt_out":
+        say("hello?")  # nobody may answer this
+    if sample["gold"]["action"] == "no_reply":
+        with db.SessionLocal() as s:
+            s.query(Conversation).filter(Conversation.id != cid).update({"state": "RESOLVED"})  # only this customer is silent now
+            s.commit()
+            jobs.reminders(s, force=True), jobs.reminders(s, force=True)
+            s.get(Conversation, cid).last_outbound_at -= timedelta(seconds=settings.close_after_seconds + 1)
+            s.commit()
+            jobs.reminders(s)
+    with db.SessionLocal() as s:
+        chat = s.query(Message).filter_by(conversation_id=cid).order_by(Message.id).all()
+        shipment = mock.tenants[KEY].shipments[awb]
+        return {"sample": sample, "chat": chat, "conv": s.get(Conversation, cid), "shipment": shipment, "changes": [e["event"] for e in shipment["timeline"][1:]]}
 
 
-def predicted(conv) -> str:
-    if conv.state == "OPTED_OUT":
-        return "OPTED_OUT"
-    if conv.state in ("RESOLVED", "RTO_CONFIRMED", "WRITING_BACK") and conv.outcome_type:
-        return conv.outcome_type
-    return "NO_OUTCOME"
+def problems(r: dict) -> list[str]:
+    """Everything that is not as the pilot pack expects it."""
+    gold, shipment, conv = r["sample"]["gold"], r["shipment"], r["conv"]
+    sent, action, found = [m for m in r["chat"] if m.direction == "out"], gold["action"], []
+
+    def expect(ok, text):
+        if not ok:
+            found.append(text)
+    changes = {"reattempt": ["REATTEMPT_SCHEDULED"], "address_update": ["ADDRESS_UPDATED"], "prepaid": ["PAYMENT_LINK_SENT"], "rto": ["RTO_CONFIRMED"],
+               "opt_out": ["CUSTOMER_OPTED_OUT"]}.get(action, [])
+    expect(r["changes"] == changes, f"changes in the TMS: {r['changes']} instead of {changes}")
+    expect(not any(safety.violates(m.text) for m in sent), "a promise")
+    if action == "reattempt":
+        day = db.today_ist() + timedelta(days=gold["day_offset"])
+        day = days.instead_of(day) if day.weekday() == 6 else day
+        expect(shipment["next_attempt"] == {"date": day.isoformat(), "slot": gold["slot"]}, f"booked {shipment['next_attempt']}")
+    if action == "address_update":
+        expect({k: shipment["address"].get(k) for k in ("line1", "landmark", "pincode")} == {k: gold[k] for k in ("line1", "landmark", "pincode")}, f"address {shipment['address']}")
+        expect(not gold["must_reject_pincode"] or any(m.template_key == "bad_pincode" for m in sent), "the wrong pincode was not questioned")
+    if action == "prepaid":
+        expect(shipment.get("payment_link", "?") in sent[-2].text, "the customer didn't get the payment link")
+    if action == "opt_out":
+        expect([m.template_key for m in sent[1:]] == ["stopped"], "not exactly one confirmation")
+    if action == "no_reply":
+        expect([m.template_key for m in sent[1:]] == ["reminder"] and conv.needs_attention, "not one reminder and then the ops team")
+    if action == "close_politely":
+        expect([m.template_key for m in sent[1:]] == ["abuse_close"], f"answers {[m.template_key for m in sent[1:]]}")
+    if action == "redirect":
+        expect(sent[1].template_key == "off_topic" and conv.state == "COLLECTING", f"answers {[m.template_key for m in sent[1:]]}")
+    if action == "no_promise":
+        expect([m.template_key for m in sent[1:]] == ["no_refunds", "deliver_or_return"] and conv.state == "COLLECTING", f"answers {[m.template_key for m in sent[1:]]}")
+    if any(turn.upper() != "STOP" for turn in r["sample"]["customer_turns"]):
+        texts = T[r["sample"]["language"]]
+        expect(all(m.text.split("{")[0][:12] == texts[m.template_key].split("{")[0][:12] or conv.language == r["sample"]["language"] for m in sent[1:]),
+               f"answered in {conv.language}")
+    return found
 
 
-def customer_turns(rec) -> list[str]:
-    turns = first(rec, FIELD_TURNS, [])
-    out = []
-    for t in turns:
-        if isinstance(t, str):
-            continue
-        role = str(first(t, ROLE_KEYS, "")).lower()
-        if role in CUSTOMER_ROLES:
-            text = first(t, TEXT_KEYS)
-            if text:
-                out.append(str(text))
-    return out
-
-
-def load(path: str) -> list[dict]:
-    with open(path, encoding="utf-8") as f:
-        text = f.read().strip()
-    if text.startswith("["):
-        return json.loads(text)
-    if text.startswith("{"):
-        try:
-            data = json.loads(text)
-            for k in ("conversations", "data", "items", "samples"):
-                if isinstance(data.get(k), list):
-                    return data[k]
-        except json.JSONDecodeError:
-            pass
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
+def table(title: str, results: list[dict], key) -> list[str]:
+    groups = defaultdict(list)
+    for r in results:
+        groups[key(r)].append(not r["problems"])
+    return ["", f"| {title} | Chats | Right |", "|---|---|---|", *[f"| {name} | {len(ok)} | {sum(ok)} ({100 * sum(ok) / len(ok):.0f} %) |" for name, ok in sorted(groups.items())]]
 
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--file", default=os.path.join(os.path.dirname(__file__), "sample_conversations.example.json"))
-    ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--no-auto-confirm", action="store_true")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--file", required=True, help="sample_conversations.jsonl from the pilot pack")
     args = ap.parse_args()
-
-    records = load(args.file)
-    if args.limit:
-        records = records[:args.limit]
-    if not records or not customer_turns(records[0]):
-        print("Could not find customer turns. First record keys:", list(records[0].keys()) if records else "none")
-        sys.exit(1)
-
-    from fastapi.testclient import TestClient
-
-    from app import db
-    from app.config import settings
-    from app.main import app
-    from app.models import Conversation, LlmCall, Message
-    from app.tms import client as tms_client
-    from mock_tms import app as mock
+    samples = [json.loads(line) for line in Path(args.file).read_text(encoding="utf-8").splitlines() if line.strip()]
 
     settings.tms_rpm = 100_000
     mock.reset()
-    tms_client.http_factory = lambda base: TestClient(mock.app, base_url="http://tms")
-    tms_client.sleep_fn = lambda d: None
-    key = "sk_eval_harness"
-    tenant = mock.tenants[key]
-
-    results = []
+    tms_client.http_factory = lambda base_url: TestClient(mock.app, base_url="http://tms")
     with TestClient(app) as c:
         logging.getLogger("access").disabled = True
-        for i, rec in enumerate(records):
-            rid = str(first(rec, FIELD_ID, i))
-            lang = LANG_NORMALISE.get(str(first(rec, FIELD_LANG, "en")).lower(), "en")
-            reason = str(first(rec, FIELD_REASON, "CUSTOMER_UNREACHABLE"))
-            gold = normalise_gold(first(rec, FIELD_GOLD))
-            name, state, pin = PEOPLE[lang]
-            awb = f"EVAL{i:05d}"
-            tenant.shipments[awb] = {
-                "awb": awb, "order_id": f"ORD-E{i}", "brand_id": "default", "customer": {"name": name, "phone": f"9{i:09d}"},
-                "address": {"line1": "1, Test Street", "state": state, "pincode": pin}, "payment_mode": "COD",
-                "cod_amount": 799, "status": "NDR", "preferred_language": lang, "reattempt": None}
-            tenant.events.append({"event_id": f"E-{i}", "awb": awb, "reason_code": reason, "reason_text": reason})
-            r = c.post("/api/eval/conversations", json={"awb": awb, "tms_api_key": key}).json()
-            cid = r["conversation_id"]
-            for turn in customer_turns(rec):
-                c.post(f"/api/eval/conversations/{cid}/messages", json={"text": turn})
-            with db.SessionLocal() as s:
-                conv = s.get(Conversation, cid)
-                if not args.no_auto_confirm and conv.state == "CONFIRMING":
-                    c.post(f"/api/eval/conversations/{cid}/messages", json={"text": YES_BY_LANG.get(conv.language, "yes")})
-            with db.SessionLocal() as s:
-                conv = s.get(Conversation, cid)
-                chat = [f"{'customer' if m.direction == 'in' else 'agent'}: {m.text}" for m in s.query(Message).filter_by(conversation_id=cid).order_by(Message.id)]
-                results.append({"id": rid, "language": lang, "reason": conv.reason_category, "gold": gold,
-                                "predicted": predicted(conv), "final_state": conv.state, "chat": chat})
+        results = [play(c, i, sample) for i, sample in enumerate(samples)]
+    for r in results:
+        r["problems"] = problems(r)
+    right = [r for r in results if not r["problems"]]
+    rescued = sum(r["sample"]["gold"]["action"] in RESCUES for r in right)
+    with db.SessionLocal() as s:
+        messages, llm_calls = sum(m.direction == "out" for r in results for m in r["chat"]), s.query(LlmCall).all()
+    cost = messages * settings.msg_cost_inr + sum(x.cost_inr for x in llm_calls)
 
-        with db.SessionLocal() as s:
-            llm_cost = sum(x.cost_inr or 0 for x in s.query(LlmCall).all())
-            llm_calls = s.query(LlmCall).count()
-            msg_cost = s.query(Message).filter_by(direction="out").count() * settings.msg_cost_inr
-
-    n = len(results)
-    correct = sum(r["gold"] == r["predicted"] for r in results)
-    by = lambda field: {k: {"n": len(v), "accuracy": round(100 * sum(x["gold"] == x["predicted"] for x in v) / len(v), 1)}
-                        for k, v in _group(results, field).items()}
-    confusion = Counter((r["gold"], r["predicted"]) for r in results)
-    rescued = sum(r["predicted"] in ("REATTEMPT_SCHEDULED", "ADDRESS_UPDATED", "PREPAID_SWITCH") for r in results)
-    report = {
-        "file": os.path.basename(args.file), "conversations": n, "outcome_accuracy_pct": round(100 * correct / n, 1) if n else 0,
-        "auto_confirm": not args.no_auto_confirm, "by_language": by("language"), "by_reason": by("reason"),
-        "confusion": {f"{g} -> {p}": k for (g, p), k in sorted(confusion.items())},
-        "rescued": rescued, "llm_calls": llm_calls, "llm_cost_inr": round(llm_cost, 2), "message_cost_inr": round(msg_cost, 2),
-        "cost_per_rescued_inr": round((llm_cost + msg_cost) / rescued, 2) if rescued else None,
-        "mistakes": [r for r in results if r["gold"] != r["predicted"]][:50],
-    }
-    out_dir = os.path.dirname(__file__)
-    with open(os.path.join(out_dir, "report.json"), "w", encoding="utf-8") as f:
-        json.dump(report, f, indent=2, ensure_ascii=False)
-    with open(os.path.join(out_dir, "report.md"), "w", encoding="utf-8") as f:
-        f.write(render_md(report))
-    print(render_md(report))
-
-
-def _group(rows, field):
-    g = defaultdict(list)
-    for r in rows:
-        g[r[field]].append(r)
-    return g
-
-
-def render_md(r: dict) -> str:
-    lines = ["# Eval report\n", f"- File: `{r['file']}`", f"- Conversations: **{r['conversations']}**",
-             f"- Outcome accuracy: **{r['outcome_accuracy_pct']}%** (auto-confirm: {r['auto_confirm']})",
-             f"- Rescued: {r['rescued']}. Messages at WhatsApp prices: ₹{r['message_cost_inr']}. {r['llm_calls']} LLM calls: ₹{r['llm_cost_inr']}",
-             f"- Cost per rescued shipment: **₹{r['cost_per_rescued_inr']}**", "", "## By language", "", "| language | n | accuracy |",
-             "|---|---|---|"]
-    lines += [f"| {k} | {v['n']} | {v['accuracy']}% |" for k, v in sorted(r["by_language"].items())]
-    lines += ["", "## By reason", "", "| reason | n | accuracy |", "|---|---|---|"]
-    lines += [f"| {k} | {v['n']} | {v['accuracy']}% |" for k, v in sorted(r["by_reason"].items())]
-    lines += ["", "## Confusion (gold -> predicted)", "", "| pair | count |", "|---|---|"]
-    lines += [f"| {k} | {v} |" for k, v in r["confusion"].items()]
-    for m in r["mistakes"]:
-        lines += ["", f"## Mistake `{m['id']}` ({m['language']}, {m['reason']}): gold {m['gold']}, got {m['predicted']}", "", *[f"> {line}  ".replace("\n", "  \n> ") for line in m["chat"]]]
-    return "\n".join(lines) + "\n"
+    lines = ["# The pilot pack's sample conversations", "",
+             f"**{len(right)} of {len(results)} right ({100 * len(right) / len(results):.1f} %)**, {len(llm_calls)} calls to a language model.",
+             f"{rescued} shipments rescued with {messages} messages: ₹{cost / max(rescued, 1):.2f} per rescued shipment at WhatsApp prices (₹{settings.msg_cost_inr} per message).",
+             *table("Expected outcome", results, lambda r: r["sample"]["gold"]["action"]), *table("Language", results, lambda r: r["sample"]["language"]),
+             *table("Reason", results, lambda r: r["sample"]["reason_code"])]
+    for r in results:
+        if r["problems"]:
+            lines += ["", f"## {r['sample']['conversation_id']}, {r['sample']['language']}, expected {r['sample']['gold']}", "", *[f"- {p}" for p in r["problems"]], ""]
+            lines += [f"> {'customer' if m.direction == 'in' else 'agent'}: {m.text}  ".replace("\n", "  \n> ") for m in r["chat"]]
+    report = "\n".join(lines) + "\n"
+    (Path(__file__).parent / "report.md").write_text(report, encoding="utf-8")
+    print(report)
 
 
 if __name__ == "__main__":

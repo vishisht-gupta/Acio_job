@@ -14,6 +14,7 @@ from app.agent.pii import LogFormatter
 from app.api import chat, eval as eval_api, ops, webhooks
 from app.config import settings
 from app.jobs import Scheduler
+from app.tms import demo
 
 STATIC = Path(__file__).parent / "static"
 access_log = logging.getLogger("access")
@@ -49,6 +50,8 @@ app = FastAPI(title="Dellivery NDR Rescue", version="2.0", lifespan=lifespan)
 for module in (eval_api, chat, ops, webhooks):
     app.include_router(module.router)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+if settings.demo_tms:
+    app.mount("/demo-tms", demo.switch_on())  # so that everybody can look up what was written
 
 
 @app.middleware("http")

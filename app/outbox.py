@@ -6,17 +6,16 @@ again would reschedule twice. Giving up would leave the customer waiting.
 1. The customer's YES stores the wanted writes here, in the SAME transaction as the outcome.
 2. A worker must CLAIM a row before it sends. One UPDATE decides who wins, so two workers can never
    send the same row. A claim runs out after 3 minutes, so a crash can't block the row for ever.
-3. No clear answer? Wait a moment, read the shipment and compare it with how it looked before the write
-   (adapter.compare):
-       applied    -> confirmed, nothing is sent again
-       unchanged  -> send again with the SAME idempotency key. 5 sends at most: the TMS may be showing us
-                     an old copy of the shipment
-       unclear    -> never send again; a person checks
-4. The customer's newest decision wins: older writes that are still waiting are dropped.
+3. No clear answer? Wait a moment and look at the shipment (adapter.is_applied):
+       the change is there  -> confirmed, nothing is sent again
+       it is not            -> send again with the SAME idempotency key. The TMS does nothing for a key it knows.
+                               5 sends at most: it may be showing us an old copy of the shipment. Then a person checks
+4. The customer's newest decision wins: older writes that are still waiting are dropped. An opt-out is different:
+   it goes out after everything that was agreed before, because the TMS refuses all writes after it.
 """
 import logging
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
@@ -46,7 +45,8 @@ def idempotency_key(tenant_ref: str, awb: str, conversation_id: str, version: in
 # --------------------------------------------------------------------------- queue
 def enqueue(s: Session, conv: Conversation, outcome: Outcome, actions: list[tuple[str, dict]]) -> None:
     """Store the wanted writes. The caller commits them together with the outcome."""
-    _drop_older(s, conv, outcome)
+    if outcome.type != "OPTED_OUT":
+        _drop_older(s, conv, outcome)
     for seq, (action, payload) in enumerate(actions):
         key = idempotency_key(conv.tenant_ref, conv.awb, conv.id, outcome.version, action, payload)
         s.add(OutboxItem(outcome_id=outcome.id, conversation_id=conv.id, tenant_ref=conv.tenant_ref, awb=conv.awb,
@@ -62,7 +62,8 @@ def _same_parcel(item) -> tuple:
 def _drop_older(s: Session, conv: Conversation, outcome: Outcome) -> None:
     """An older write for this parcel that is still waiting must not overwrite the new decision later.
     One that is being sent right now is left alone: dispatch_item waits until it is finished."""
-    waiting = select(OutboxItem).where(*_same_parcel(conv), OutboxItem.outcome_id < outcome.id, OutboxItem.status == "pending")
+    waiting = select(OutboxItem).where(*_same_parcel(conv), OutboxItem.outcome_id < outcome.id, OutboxItem.status == "pending",
+                                       OutboxItem.action != "opt_out")
     for item in s.execute(waiting).scalars().all():
         _supersede(s, item, "pending")
 
@@ -138,9 +139,15 @@ def _snapshot(s: Session, item: OutboxItem, conv: Conversation, client: TMSClien
     s.commit()
     if fresh:
         return shp.raw
-    raw = adapter.get_shipment(client, item.awb)["raw"]
-    shp.raw, shp.fetched_at = raw, utcnow()
-    return raw
+    return _remember(s, conv, adapter.get_shipment(client, item.awb))
+
+
+def _remember(s: Session, conv: Conversation, raw: dict) -> dict:
+    """Keep the shipment as the TMS shows it now: the snapshot for the next write, and the payment link for the customer."""
+    shp = s.get(Shipment, conv.shipment_id)
+    shp.raw, shp.fetched_at = {**(shp.raw or {}), **raw}, utcnow()
+    shp.payment_mode = shp.raw.get("payment_mode") or shp.payment_mode
+    return shp.raw
 
 
 def _attempt(s: Session, item: OutboxItem, conv: Conversation, client: TMSClient) -> None:
@@ -148,16 +155,14 @@ def _attempt(s: Session, item: OutboxItem, conv: Conversation, client: TMSClient
         raw = _snapshot(s, item, conv, client)
         if adapter.is_applied(item.action, item.payload, raw):
             return _confirm(s, item, conv, "already_in_tms")  # e.g. the same slot was agreed in an earlier chat
-        item.before = adapter.fingerprint(raw)
     else:  # an earlier send had no clear answer, or we crashed right after it: look before sending again
         s.commit()
-        now = adapter.get_shipment(client, item.awb)["raw"]
-        verdict = adapter.compare(item.action, item.payload, item.before or {}, now)
-        timeline.add(s, conv.shipment_id, conv.id, "TMS_READBACK", action=item.action, result=verdict)
-        if verdict == adapter.APPLIED:
+        raw = adapter.get_shipment(client, item.awb)
+        applied = adapter.is_applied(item.action, item.payload, raw)
+        timeline.add(s, conv.shipment_id, conv.id, "TMS_READBACK", action=item.action, result="applied" if applied else "unchanged")
+        if applied:
+            _remember(s, conv, raw)
             return _confirm(s, item, conv, "readback")
-        if verdict == adapter.UNCLEAR:
-            return _fail(s, item, conv, "The shipment changed, but not to what we asked for. Please check it in the TMS.")
         if item.sends >= MAX_SENDS:
             return _fail(s, item, conv, f"Sent {item.sends} times and the shipment never showed it. Please check it in the TMS.")
 
@@ -167,9 +172,7 @@ def _attempt(s: Session, item: OutboxItem, conv: Conversation, client: TMSClient
     try:
         answer = adapter.write_action(client, item.action, item.awb, item.payload, item.idempotency_key)
         _confirm(s, item, conv, "response")
-        shp = s.get(Shipment, conv.shipment_id)
-        if raw := adapter.shipment_in(answer, item.awb, shp.raw or {}):
-            shp.raw, shp.fetched_at = raw, utcnow()  # the snapshot for the next write
+        _remember(s, conv, answer)
     except AmbiguousWrite as e:
         timeline.add(s, conv.shipment_id, conv.id, "TMS_WRITE_AMBIGUOUS", action=item.action, error=str(e))
         _try_later(s, item, conv, str(e), SETTLE_S * item.sends)  # the next round looks before it sends anything
@@ -180,16 +183,26 @@ def _attempt(s: Session, item: OutboxItem, conv: Conversation, client: TMSClient
         _try_later(s, item, conv, str(e), e.retry_after)
 
 
+def _agreed_before(s: Session, opt_out: OutboxItem) -> datetime | None:
+    """Is something that was agreed before the STOP not in the TMS yet? -> when it is tried next. The TMS would refuse it after the opt-out."""
+    return s.scalar(select(func.max(OutboxItem.next_attempt_at)).where(
+        *_same_parcel(opt_out), OutboxItem.outcome_id < opt_out.outcome_id, OutboxItem.status.in_(["pending", "in_flight"])))
+
+
 def dispatch_item(s: Session, item: OutboxItem, client: TMSClient) -> str:
     """One try to get this write into the TMS. Returns the new status."""
     if item.status in DONE:
         return item.status
+    if item.action == "opt_out" and (after := _agreed_before(s, item)):
+        item.next_attempt_at = max(after, utcnow()) + timedelta(seconds=1)
+        s.commit()
+        return "pending"
     others = lambda *where: s.scalar(select(func.count()).select_from(OutboxItem).where(*_same_parcel(item), OutboxItem.id != item.id, *where))
     busy = others(OutboxItem.status == "in_flight", OutboxItem.locked_until > utcnow())  # one write at a time per parcel
     if busy or not _claim(s, item):
         s.commit()
         return item.status if item.status in DONE else "pending"
-    if others(OutboxItem.outcome_id > item.outcome_id):  # its worker died, and the customer has decided again since
+    if others(OutboxItem.outcome_id > item.outcome_id, OutboxItem.action != "opt_out"):  # its worker died, and the customer has decided again since
         _supersede(s, item, "in_flight")
         s.commit()
         s.refresh(item)

@@ -1,73 +1,61 @@
-# Discovery note: Dellivery NDR Rescue
+# Discovery note: NDR rescue pilot for Dellivery
 
-> Written from the problem statement. Items marked **[verify]** have to be checked against the client brief and the kick-off transcript in the pilot pack.
+Sources: client brief, kick-off call (Ritu, last-mile operations; Karan, TMS; Fatima, NDR desk), the 2,000 failed deliveries of the pilot pack, the TMS sandbox.
 
-## 1. Users
+## 1. Users and today's process
 
-| User | What they need |
+18 % of cash-on-delivery parcels fail at the first attempt. Forty people in Gurugram call these customers from a spreadsheet and reach about 35 %, usually after the courier has marked the parcel for return. Every return costs the brand ₹150 to ₹200, and brands are leaving because of it.
+
+| Who | What they need |
 |---|---|
-| **Customer** whose cash-on-delivery parcel failed | Fix it in a minute, in their own language, without a phone call |
-| **Ops agent** who calls customers today | Only the cases that need a person, with the reason, and the right to take over any chat |
-| **Ops head** | Fewer returns, and an answer to "what happened to this parcel?" without asking anybody |
-| **Brand** (2,000 of them) | Fewer returns at ₹150 to ₹200 each, in a tone and with actions that fit the brand |
+| Customer | Fix it in a minute, in their language, without a phone call |
+| NDR desk | Only the cases that need a person, with the reason, and the right to take over any chat |
+| Ritu | One screen with all chats, how many were rescued, what a rescue costs (above ₹10 she needs a story for finance) |
+| Karan | Nobody breaks the TMS, and nothing is booked twice, as a vendor did last quarter |
+| Brands | Fewer returns, and nobody who promises refunds or discounts for them |
 
-## 2. Today's process
+**What the 2,000 events say:** 38 % not reachable, 23 % address problem (4 in 10 of them a wrong pincode), 14 % asked to come later, 13 % refused or "not ordered", 12 % no cash. So almost 9 of 10 cases need one short piece of information, not a negotiation. That is why chat fits. For 31 % of the customers the TMS doesn't know the language.
 
-1. The courier marks a failed delivery with a reason: unreachable, wrong address, "not ordered", refused.
-2. Ops call the customer by hand. **[verify: calls per person and day, attempts per parcel]**
-3. They type the result into the TMS: new date, new address, or return.
-4. If nobody is reached, the parcel goes back to the brand (RTO).
+## 2. Success in four weeks
 
-Where it hurts: unanswered calls, the wrong language, typing errors in addresses, two people working on the same parcel, no record of what was promised, and couriers who report "unreachable" without having been there. The agent counts how often customers say so. **[verify: is this in the transcript?]**
+| Measure | Today | Goal | How we measure it |
+|---|---|---|---|
+| **RTO rate** | 31 % | below 24 % | Half of the failed parcels go to the agent, half to the desk as today. Without this comparison nobody knows what the agent did |
+| **Re-attempt success** | ? | above 70 % | delivered ÷ booked. Needs data from the courier app, the TMS has no "delivered" |
+| First message | often too late | within 30 minutes | failed attempt → first message |
+| Time to resolve, median | ? | under 2 hours | failed attempt → change confirmed in the TMS |
+| Cost per rescue | ? | below ₹10 | messages and model ÷ rescued. ₹0.62 on the 300 sample chats |
+| Double or wrong writes | it happened | 0 double, below 1 % wrong | our timeline against the TMS, every day in week 1 |
 
-## 3. How big is it?
+**What it is worth:** of 10,000 orders 1,800 fail. 24 % instead of 31 % of them going back means 126 returns less, or ₹19,000 to ₹25,000. Writing to all 1,800 costs about ₹1,000.
 
-Per 10,000 cash-on-delivery orders: 18 % fail at first, so **1,800 parcels** need help. If half of them go back **[verify]**, that is 900 returns or **₹1.35 to 1.8 lakh**. Every further 10 % of the 1,800 that we save is worth ₹27,000 to ₹36,000. Writing to all of them costs about ₹1,000 (5 WhatsApp messages each, at ₹0.115).
+## 3. Scope
 
-## 4. How we measure success
+**In:** all five reasons in English, Hindi, Hinglish and Tamil. New slot, corrected address, online payment, return, STOP. Exactly-once write-back, timeline, console with takeover and figures, settings per brand.
 
-Half of the failed parcels of the pilot brands go to the agent, half to the ops team as today, chosen by chance. About 1,100 parcels in each half are enough to see a difference of 6 points in the return rate (50 % to 44 %).
+**Not in the pilot:** real WhatsApp (the approval takes weeks, a chat page stands in for it), real phone calls (the voice call runs in the browser), prepaid orders, tracking questions, refunds.
 
-| Metric | Definition | Proposed target **[agree with the client]** |
-|---|---|---|
-| **Return rate after a failed delivery** (main metric) | returned ÷ failed at first, agent half against ops half | 6 points lower |
-| **Re-attempt success** | delivered ÷ new attempts we booked | at least as good as after a phone call |
-| Rescued | new date, address or payment confirmed in the TMS ÷ contacted | 35 % |
-| Reply rate | answered ÷ contacted | 50 % |
-| Time to resolve | failed delivery to confirmed in the TMS, median | under 4 hours |
-| Wrong writes | TMS changes that ops had to correct ÷ all | under 1 %, each one looked at |
-| Cost per rescue | messages and model ÷ rescued | under ₹5 |
+**What we took from the call:**
 
-**Week 1, every day:** wrong writes and double writes first (compare our timeline with the TMS). Then reply rate per language and reason, how long the "needs a person" list is and how fast it gets shorter, and STOP rate. The return rate itself needs two to three weeks.
+- *"Careful with the write calls."* One Idempotency-Key per write. After an unclear answer we look at the parcel before we send again.
+- *"The webhook drops events, so poll anyway."* We do both.
+- *"Sometimes the brother ordered it. If they insist, we mark RTO."* We ask once, then return it after a YES.
+- *"One reminder. Then it comes to my team."* Reminder after 1 hour, a call after 2 if the brand wants it, the desk's list after 3.
+- *"Do not offer discounts."* Fixed texts and a filter. "Give me 10 % and I'll take it" gets: we can't, shall we deliver it or send it back?
 
-## 5. Scope
-
-**In the pilot:** cash-on-delivery parcels, the four reasons, WhatsApp-style web chat in English, Hindi, Hinglish and Tamil. Results: new time, corrected address with pincode check and landmark, online payment, return. One reminder, then one voice call in the browser. STOP. Exactly-once write-back, full timeline, console with takeover, settings per brand.
-
-**Not in the pilot, and why:**
-
-- **Real WhatsApp:** business approval takes weeks. The chat page stands in for it.
-- **Real phone calls:** need a provider and checked numbers. The call runs in the browser.
-- **Taking payments:** we record the wish, the brand sends its own link.
-- **Refunds and discounts:** the agent never promises them and names the brand's support.
-- **Prepaid orders, tracking questions:** another problem with other risks.
-
-## 6. Risks
+## 4. Risks
 
 | Risk | What we do |
 |---|---|
-| **Wrong or double reschedule**, because the TMS loses answers to writes that worked | Nothing is written without a YES to the exact plan. After a lost answer we look at the parcel before we send again |
-| The TMS allows 30 calls a minute and fails at random | 25 at most, fair queue, retries, circuit breaker, saved position |
-| We misunderstand slang or mixed languages | The customer sees a summary first. In doubt it is not a YES. 92 % of 232 unseen test chats ended right, but they were made up |
-| Promises about money | Fixed texts in all languages, plus a filter on everything we send |
-| Personal data at a model vendor or in logs | Masked. Messages with an address are never sent to a model |
-| Annoying customers | One reminder, one call, nothing at night. STOP ends everything for that number |
-| Somebody else changes the address | Both places are shown before the YES, and ops get a mark. **[verify: does the client want a one-time code?]** |
+| A double or wrong reschedule | Nothing is written without a YES to the exact plan, and everything only once |
+| We misunderstand slang or mixed languages | In doubt an answer is not a YES. First run on the 300 samples: 79 % right, now all of them. New wording still goes wrong more often |
+| Somebody else changes the address | Old and new place are shown before the YES if they are far apart, and the desk gets a mark |
+| Personal data | Masked in logs and prompts, addresses never go to a model. Automatic deletion is still missing |
+| The desk drowns in marks | Each has a reason. We watch the length of the list in week 1 |
 
-## 7. Questions for the client **[look for answers in the transcript]**
+## 5. Questions for the client
 
-1. How early can a new attempt be, and until when can it be booked? Which time windows do couriers really keep?
-2. Who may change an address: anybody with the link, or only the registered number?
-3. Does "not ordered" go straight back, or to a fraud check first?
-4. Which brands allow online payment, and who sends the link?
-5. Which pincodes are not served?
+1. **31 % of what?** If 18 % fail at the first attempt, 31 % can't be a share of all orders. We read it as 31 % of the failed ones.
+2. After a new address or a switch to online payment the case stays open in the TMS. Does the courier come again on his own? Until we know, the agent proposes a day right away, and the desk gets every case without one.
+3. May we write at night? A failed attempt at 22:00 gets its first message at 9:00 now, not within 30 minutes.
+4. Does the voice call count as a second reminder? It can be switched off per brand.

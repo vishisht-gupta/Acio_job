@@ -19,7 +19,8 @@ manikku thaan venum""".split())
 ENGLISH = set("""want don't dont didn't not can could will won't would should home house come my your you we they he she is was were have has had at in on it after before near send day paid who what when why where how
 this that there here now later right again already received get got give back new wrong correct for with and but if be am i'm i'll i because only just any some someone nobody never available interested leave keep wait check""".split())
 # English words that Hinglish speakers use too. They only count when there is no Hinglish word around
-LOANWORDS = set("""please deliver delivery delivered tomorrow today morning evening afternoon address order ordered time call called cash pay online cancel return office parcel money change message number busy""".split())
+LOANWORDS = set("""please deliver delivery delivered tomorrow today morning evening afternoon noon night
+monday tuesday wednesday thursday friday saturday sunday address order ordered time call called cash pay online cancel return office parcel money change message number busy""".split())
 
 WORD = re.compile(r"[a-zA-Z']+")
 

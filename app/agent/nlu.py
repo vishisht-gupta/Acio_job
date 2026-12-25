@@ -112,8 +112,8 @@ def merge(n: rules.Nlu, answer: dict, today: date, awaiting: str | None) -> rule
         n.yes = True  # harmless here: nothing is written before the confirmation step
     try:
         d = date.fromisoformat(str(answer.get("date"))[:10])
-        if d > today and (n.date is None or n.unsure):
-            n.date = d
+        if d >= today and (n.date is None or n.unsure):
+            n.date, n.date_today = (None, True) if d == today else (d, n.date_today)
     except ValueError:
         pass
     if answer.get("window") in ("morning", "afternoon", "evening") and (n.window is None or n.unsure):

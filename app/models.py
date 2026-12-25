@@ -39,13 +39,12 @@ class Shipment(Base):
     tenant_ref = Column(String(32), nullable=False, index=True)
     awb = Column(String(64), nullable=False, index=True)
     brand_id = Column(String(64), nullable=False)
-    order_ref = Column(String(64))
+    item = Column(String(200))  # what is in the parcel
     customer_name = Column(String(200))
     phone = Column(String(32))
     phone_hash = Column(String(64), index=True)
     address = Column(JSON, default=dict)
     pincode = Column(String(10))
-    state = Column(String(64))
     city = Column(String(64))
     cod_amount = Column(Float)
     payment_mode = Column(String(16))
@@ -74,7 +73,7 @@ class Conversation(Base):
     shipment_id = Column(String(120), ForeignKey("shipments.id"), nullable=False, index=True)
     awb = Column(String(64), nullable=False, index=True)
     ndr_event_id = Column(String(160), index=True)
-    dedupe_key = Column(String(160), unique=True)  # the NDR event id for live chats: one event, one chat. NULL for tests
+    dedupe_key = Column(String(160), unique=True)  # the NDR event id: one event, one chat. NULL if ops start another one, and for tests
     brand_id = Column(String(64))
     reason_category = Column(String(32))
     state = Column(String(32), nullable=False, default=AWAITING_REPLY, index=True)
@@ -92,6 +91,7 @@ class Conversation(Base):
     tms_key_enc = Column(Text)  # Fernet-encrypted TMS api key (needed for later write-backs)
     created_at = Column(DateTime, default=utcnow, index=True)
     send_after = Column(DateTime)  # opening message waits until then (we don't write at night)
+    desk_at = Column(DateTime)     # address or payment are settled, but no day yet: then the desk takes over
     last_inbound_at = Column(DateTime)
     last_outbound_at = Column(DateTime)
     resolved_at = Column(DateTime)
@@ -125,13 +125,12 @@ class OutboxItem(Base):
     conversation_id = Column(String(32), index=True)
     tenant_ref = Column(String(32))
     awb = Column(String(64))
-    seq = Column(Integer, default=0)  # order within an outcome (address before reattempt)
+    seq = Column(Integer, default=0)  # order within an outcome (the address goes before the new attempt)
     action = Column(String(32), nullable=False)
     payload = Column(JSON, default=dict)
     idempotency_key = Column(String(64), nullable=False, unique=True)
     status = Column(String(16), default="pending", index=True)  # pending|in_flight|confirmed|failed|superseded
     locked_until = Column(DateTime)       # a worker's claim on this row; expires, so a crash can't block it
-    before = Column(JSON)                 # fingerprint of the shipment before our first send
     sends = Column(Integer, default=0)    # how often the write really went out
     attempts = Column(Integer, default=0)
     next_attempt_at = Column(DateTime, default=utcnow)
@@ -184,10 +183,3 @@ class LlmCall(Base):
     latency_ms = Column(Integer)
     ok = Column(Boolean, default=True)
     created_at = Column(DateTime, default=utcnow)
-
-
-class IngestCheckpoint(Base):
-    __tablename__ = "ingest_checkpoints"
-    tenant_ref = Column(String(32), primary_key=True)
-    cursor = Column(String(300))
-    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)

@@ -1,18 +1,19 @@
 """M3: the right playbook per reason, the customer's language, one plan, one YES.
 
-Mock data: parcel DLV1000NN has reason NN % 4 (0 unreachable, 1 address, 2 not ordered, 3 refused) and
-customer NN % 4 (0 Rahul/Delhi, 1 Priya/Chennai, 2 Amit/Lucknow, 3 Sneha/Bengaluru).
-Brand: even = acme-beauty (friendly), odd = urban-threads (formal, no online payment).
+Mock data: parcel DLV1000NN has reason NN % 4 (0 unreachable, 1 address, 2 not ordered, 3 refused) and customer NN % 4
+(0 Rahul/Delhi, 1 Priya/Chennai, 2 Amit/Lucknow, 3 Sneha/Bengaluru). From 60 on: no cash, later, then the four from above, and again.
+Brand: even = acme-beauty (friendly), odd = urban-threads (formal, no online payment). In all tests it is Tuesday, 22 December, 10:00.
 """
 import pytest
 
 from app import db
-from app.agent import rules, safety
+from app.agent import pincode, rules, safety
 from app.agent.templates import buttons, fmt_date
 from app.db import today_ist
 from app.models import Brand
 from app.tms import adapter
-from tests.helpers import chat, conv, day, events, say, start, writes
+from mock_tms import app as mock
+from tests.helpers import chat, conv, day, events, say, start, tms_down, writes
 
 
 def last(key):
@@ -29,12 +30,15 @@ def allow_everything(brand):
 @pytest.mark.parametrize("awb, messages, done_word, expected", [
     ("DLV100000", ["kal shaam ko bhej do", "haan"], "Ho gaya", [("reattempt", {"date": 1, "slot": "evening"})]),
     ("DLV100004", ["Please deliver tomorrow morning", "yes"], "Done", [("reattempt", {"date": 1, "slot": "morning"})]),
-    ("DLV100001", ["எண் 12, காந்தி தெரு, அடையார், சென்னை 600020", "முருகன் கோயில் அருகில்", "ஆம்"], "முடிந்தது",
+    ("DLV100001", ["எண் 12, காந்தி தெரு, அடையார், சென்னை 600020", "முருகன் கோயில் அருகில்", "ஆம்", "ஆம்"], "முடிந்தது",
      [("address_update", {"pincode": "600020", "landmark": "முருகன் கோயில்"}), ("reattempt", {"date": 1})]),
-    ("DLV100002", ["मैंने ऑर्डर नहीं किया", "हाँ"], "रद्द", [("rto", {"reason": "not_ordered"})]),
+    ("DLV100002", ["मैंने ऑर्डर नहीं किया", "हाँ"], "रद्द", [("rto", {"reason": "Customer did not order it"})]),
     ("DLV100006", ["no, my wife ordered it", "yes"], "Done", [("reattempt", {"date": 1})]),
     ("DLV100003", ["I didn't have cash", "tomorrow evening", "yes"], "Done", [("reattempt", {"date": 1, "slot": "evening"})]),
-    ("DLV100007", ["I don't want it anymore", "yes"], "cancelled", [("rto", {"reason": "customer_declined"})]),
+    ("DLV100007", ["I don't want it anymore", "yes"], "cancelled", [("rto", {"reason": "Customer does not want it"})]),
+    ("DLV100060", ["UPI link bhej do, abhi pay karta hoon", "haan", "parso subah", "haan"], "Ho gaya", [("prepaid_switch", {}), ("reattempt", {"date": 2, "slot": "morning"})]),
+    ("DLV100066", ["ऑनलाइन कर दूंगा, लिंक भेजिए", "हाँ", "परसों शाम को आ जाइए", "हाँ"], "हो गया", [("prepaid_switch", {}), ("reattempt", {"date": 2, "slot": "evening"})]),
+    ("DLV100061", ["நாளை மறுநாள் மாலை வாங்க", "ஆம்"], "முடிந்தது", [("reattempt", {"date": 2, "slot": "evening"})]),
 ])
 def test_shortest_way(app_client, tms_key, awb, messages, done_word, expected):
     _, reply = chat(app_client, awb, tms_key, *messages)
@@ -116,9 +120,25 @@ def test_turned_down_proposal_is_not_repeated(app_client, tms_key):
 
 def test_today_and_too_far(app_client, tms_key):
     _, reply = chat(app_client, "DLV100004", tms_key, "today evening")
-    assert "earliest" in reply and fmt_date(day(1), "en") in reply and "YES" in reply  # and we propose tomorrow evening
-    _, reply = chat(app_client, "DLV100008", tms_key, f"please deliver it on {day(20):%d %B}")
-    assert "only deliver between" in reply
+    assert fmt_date(day(0), "en") in reply and "YES" in reply
+    _, reply = chat(app_client, "DLV100008", tms_key, "can you come today in the morning?")  # it is 10 o'clock
+    assert "already left" in reply and fmt_date(day(1), "en") in reply and "YES" in reply  # we propose tomorrow morning
+    _, reply = chat(app_client, "DLV100012", tms_key, f"please deliver it on {day(20):%d %B}")
+    assert "can't plan that far ahead" in reply and "Tue, 22 Dec / Wed, 23 Dec / Thu, 24 Dec / Fri, 25 Dec" in reply
+
+
+@pytest.mark.parametrize("today, wish, booked", [
+    (25, "day after tomorrow in the evening", 28),  # Friday: the day after tomorrow is a Sunday, Monday is the last possible day
+    (26, "kal shaam ko bhej do", 28),               # Saturday
+    (24, "please come on Sunday", 26)])             # Thursday: Monday is too far ahead, so the Saturday before it
+def test_never_on_a_sunday(app_client, tms_key, monkeypatch, today, wish, booked):
+    now = db.now_ist().replace(day=today)
+    monkeypatch.setattr(db, "now_ist", lambda: now)
+    monkeypatch.setattr(mock, "today", lambda: now.date())
+    cid, reply = chat(app_client, "DLV100004", tms_key, wish)
+    assert "unday" in reply and "YES" in reply
+    say(app_client, cid, "yes")
+    assert last(tms_key)["date"] == f"2026-12-{booked}"
 
 
 # ------------------------------------------------------------------ addresses
@@ -137,30 +157,43 @@ def test_far_away_pincode_is_shown_and_flagged(app_client, tms_key):
     assert "110017 is in South Delhi. Your old address was in Chennai, Tamil Nadu" in reply
     say(app_client, cid, "yes")
     assert conv(cid).needs_attention and "PINCODE_IN_OTHER_REGION" in events(cid)
-    assert [w["action"] for w in writes(tms_key)] == ["address_update", "reattempt"]
+    assert last(tms_key) == {"line1": "Flat 4, MG Road, Saket", "city": "South Delhi", "pincode": "110017"}
+
+
+def test_pincode_that_only_the_tms_knows(app_client, tms_key):
+    """A third of the pincodes in the sandbox don't exist at India Post. The TMS delivers there, so they are right."""
+    _, reply = chat(app_client, "DLV100005", tms_key, "Flat 4B, 3rd Cross, Anna Nagar 600098")
+    assert not pincode.exists("600098") and "Anna Nagar, 600098" in reply and "YES" in reply
 
 
 def test_customer_insists_on_an_unknown_pincode(app_client, tms_key):
-    cid, _ = chat(app_client, "DLV100005", tms_key, "Flat 4B, 3rd Cross, Anna Nagar 600999", "yes it is correct", "yes")
-    assert writes(tms_key)[0]["body"]["pincode"] == "600999" and "PINCODE_NOT_IN_DIRECTORY" in events(cid)
+    _, reply = chat(app_client, "DLV100005", tms_key, "Flat 4B, 3rd Cross, Anna Nagar 600999", "yes it is correct")
+    assert "can't deliver to pincode 600999" in reply
+
+
+def test_pincode_check_while_the_tms_is_down(app_client, tms_key):
+    cid, _ = start(app_client, "DLV100005", tms_key)
+    tms_down()
+    assert "Lake Road, Adyar, 600020" in "".join(say(app_client, cid, "Flat 9, Lake Road, Adyar 600020"))  # it exists: good enough
+    assert "doesn't look right" in "".join(say(app_client, cid, "sorry, the pincode is 600999"))
 
 
 def test_the_new_address_may_start_with_correct_address(app_client, tms_key):
     """ "The correct address is ..." used to be read as "the address is correct", and the new one was lost."""
     chat(app_client, "DLV100005", tms_key, "The correct address is House No 7, Lake View Road, Adyar 600020", "yes")
-    assert writes(tms_key)[0]["body"]["address_line"] == "House No 7, Lake View Road, Adyar"
+    assert last(tms_key)["line1"] == "House No 7, Lake View Road, Adyar"
 
 
 def test_only_the_pincode_was_wrong(app_client, tms_key):
     chat(app_client, "DLV100005", tms_key, "the pincode is wrong. it should be 600020", "yes")
-    assert writes(tms_key)[0]["body"] == {"address_line": "6, Some Street", "pincode": "600020", "landmark": None}
+    assert last(tms_key) == {"line1": "6, Some Street", "pincode": "600020"}
 
 
 def test_address_in_pieces(app_client, tms_key):
     cid, reply = chat(app_client, "DLV100005", tms_key, "It is Flat 9A")
     assert "Got it: Flat 9A" in reply
     say(app_client, cid, "Prestige Meadows, Lake Road"), say(app_client, cid, "600020"), say(app_client, cid, "yes")
-    assert writes(tms_key)[0]["body"]["address_line"] == "Flat 9A, Prestige Meadows, Lake Road"
+    assert last(tms_key)["line1"] == "Flat 9A, Prestige Meadows, Lake Road"
 
 
 def test_map_link_instead_of_an_address(app_client, tms_key):
@@ -190,7 +223,7 @@ def test_address_said_to_be_correct(app_client, tms_key):
 
 def test_only_the_flat_number_was_wrong(app_client, tms_key):
     _, reply = chat(app_client, "DLV100001", tms_key, "Flat number is 7B, everything else is right", "yes")
-    assert "Done" in reply and writes(tms_key)[0]["body"] == {"address_line": "Flat number is 7B, 2, Some Street", "pincode": "600040", "landmark": None}
+    assert "Done" in reply and last(tms_key) == {"line1": "Flat number is 7B, 2, Some Street", "pincode": "600040"}
 
 
 def test_we_do_not_ask_for_the_address_for_ever(app_client, tms_key):
@@ -209,9 +242,20 @@ def test_we_do_not_ask_for_the_pincode_for_ever(app_client, tms_key):
     assert writes(tms_key)[0]["body"]["pincode"] == "600040"
 
 
-def test_new_address_in_a_reschedule_chat(app_client, tms_key):
-    chat(app_client, "DLV100000", tms_key, "I have shifted", "Flat 2, Lake Road, Saket 110017", "yes")
+def test_new_address_and_day_with_one_yes(app_client, tms_key):
+    chat(app_client, "DLV100000", tms_key, "I have shifted", "Flat 2, Lake Road, Saket 110017, please come tomorrow evening", "yes")
     assert [w["action"] for w in writes(tms_key)] == ["address_update", "reattempt"]
+
+
+def test_after_the_address_we_talk_about_the_day(app_client, tms_key):
+    """One YES, one thing. The address is safe in the TMS, whatever happens next."""
+    cid, reply = chat(app_client, "DLV100005", tms_key, "My address is wrong. It is Flat 9, Lake Road, Adyar 600020", "yes")
+    assert "Done" in reply and f"How about {fmt_date(day(1), 'en')}, evening" in reply
+    assert [w["action"] for w in writes(tms_key)] == ["address_update"] and conv(cid).state == "RESOLVED"
+    assert say(app_client, cid, "thanks") == ["You're welcome!"]
+    assert "Which day" in "".join(say(app_client, cid, "no"))
+    say(app_client, cid, "day after tomorrow morning"), say(app_client, cid, "yes")
+    assert [w["action"] for w in writes(tms_key)] == ["address_update", "reattempt"] and last(tms_key) == {"date": day(2).isoformat(), "slot": "morning"}
 
 
 # ------------------------------------------------------------------ cash, online payment, cancelling
@@ -221,14 +265,15 @@ def test_no_cash_offers_online_payment(app_client, tms_key):
     assert "pay online" in reply
     reply = "".join(say(app_client, cid, "yes"))
     assert "online instead of cash" in reply and safety.violates(reply) is None
-    say(app_client, cid, "yes")
-    assert [w["action"] for w in writes(tms_key)] == ["reattempt", "prepaid_switch"]
+    assert "Pay ₹799 here: https://pay.dellivery.example/DLV100003" in "".join(say(app_client, cid, "yes"))  # the TMS makes the link
+    assert [w["action"] for w in writes(tms_key)] == ["prepaid_switch"]
+    assert "https://pay" in say(app_client, cid, "how much do I have to pay?")[0]
 
 
 def test_new_date_is_booked_even_if_the_payment_cannot_be_changed(app_client, tms_key, monkeypatch):
-    monkeypatch.setattr(adapter, "PAYMENT_MODE_PATH", "/v1/no-such-thing/{awb}")
+    monkeypatch.setitem(adapter.WRITE_PATHS, "prepaid_switch", "/v1/no-such-thing/{awb}")
     cid, _ = chat(app_client, "DLV100004", tms_key, "tomorrow evening, I will pay online", "yes")
-    assert [w["action"] for w in writes(tms_key)] == ["reattempt"] and "pay online" in last(tms_key)["notes"]
+    assert [w["action"] for w in writes(tms_key)] == ["reattempt"]
     assert conv(cid).mode == "human" and conv(cid).attention_reason == "TMS_WRITE_FAILED"
 
 
@@ -271,7 +316,7 @@ def test_notes_reach_the_courier(app_client, tms_key):
     _, reply = chat(app_client, "DLV100004", tms_key, "my new number is 9812345678, tomorrow evening. leave it with the security guard if I'm out")
     assert "98123 45678" in reply and "security guard can take it. Please leave ₹899" in reply
     chat(app_client, "DLV100004", tms_key, "tomorrow evening", "yes, but please call me on 9812345678")
-    assert "9812345678" in last(tms_key)["notes"]  # a YES with a note is a YES
+    assert "9812345678" in last(tms_key)["note"]  # a YES with a note is a YES
 
 
 def test_note_after_the_booking_is_not_a_second_reschedule(app_client, tms_key):
@@ -290,12 +335,26 @@ def test_call_before_coming_reaches_the_courier(app_client, tms_key):
     _, reply = chat(app_client, "DLV100004", tms_key, "tomorrow evening, please call me before coming")
     assert "call you first" in reply
     chat(app_client, "DLV100004", tms_key, "tomorrow evening, please call me before coming", "yes")
-    assert "call before coming" in last(tms_key)["notes"]
+    assert "call before coming" in last(tms_key)["note"]
 
 
 def test_refund_question_gets_no_promise(app_client, tms_key):
     _, reply = chat(app_client, "DLV100004", tms_key, "Will I get a refund or discount for this delay?")
     assert "can't help with refunds" in reply and safety.violates(reply) is None
+
+
+@pytest.mark.parametrize("awb", ["DLV100003", "DLV100056"])  # refused at the door, no cash
+def test_discount_or_i_do_not_take_it(app_client, tms_key, awb):
+    """The desk once offered 10 % off to save a return, and the brand sent them the bill."""
+    cid, reply = chat(app_client, awb, tms_key, "Give me 20% discount and I will accept it")
+    assert "can't help with refunds, discounts" in reply and "deliver it again, or send it back" in reply and writes(tms_key) == []
+    assert fmt_date(day(1), "en") in "".join(say(app_client, cid, "ok deliver it then"))  # "ok" is no yes to paying online
+    assert "Shall we cancel" in "".join(say(app_client, cid, "no. RETURN"))
+
+
+def test_a_question_about_a_discount_does_not_offer_a_return(app_client, tms_key):
+    _, reply = chat(app_client, "DLV100004", tms_key, "will I get a discount?")
+    assert "can't help" in reply and "Which day" in reply and "send it back" not in reply
 
 
 def test_asking_for_a_person(app_client, tms_key):
@@ -319,6 +378,7 @@ def test_every_button_is_understood(lang):
     assert said("confirm", 0, "confirm").yes and said("confirm", 1, "confirm").change
     assert said("confirm_rto", 0, "confirm").refuse and said("confirm_rto", 1, "confirm").send_it
     assert said("offer_prepaid", 0, "prepaid_offer").yes and said("not_ordered_check", 1, "not_ordered_check").no
+    assert said("open_no_cash", 0, "prepaid_offer").want_prepaid and said("open_no_cash", 1, "prepaid_offer").date == day(1)
     assert [said("ask_window", i, "window").window for i in range(3)] == ["morning", "afternoon", "evening"]
     assert [said("ask_change", i, "change").change for i in range(3)] == ["date", "window", "address"]
 
@@ -328,19 +388,28 @@ def test_stop_ends_every_message(app_client, tms_key):
     cid, reply = chat(app_client, "DLV100004", tms_key, "STOP")
     assert "unsubscribed" in reply or "unsubscribe" in reply
     assert say(app_client, cid, "hello?") == [] and conv(cid).state == "OPTED_OUT"
+    assert [w["action"] for w in writes(tms_key)] == ["opt_out"]  # the TMS has to know
     _, opening = start(app_client, "DLV100004", tms_key)  # same customer, next chat
     assert opening == []
 
 
+def test_the_tms_knows_about_a_stop_that_we_never_heard(app_client, tms_key):
+    mock.tenants[tms_key].shipments["DLV100004"]["opted_out"] = True
+    cid, opening = start(app_client, "DLV100004", tms_key)
+    assert opening == [] and conv(cid).state == "OPTED_OUT"
+
+
 def test_stop_and_send_it_back(app_client, tms_key):
     cid, reply = chat(app_client, "DLV100006", tms_key, "Not mine. Don't contact me again, just send it back.")
-    assert "unsubscribe" in reply and conv(cid).attention_reason == "RETURN_NEEDS_A_PERSON" and writes(tms_key) == []
+    assert "unsubscribe" in reply and conv(cid).attention_reason == "RETURN_NEEDS_A_PERSON"
+    assert [w["action"] for w in writes(tms_key)] == ["opt_out"]
 
 
 def test_stop_after_the_booking_keeps_the_booking(app_client, tms_key):
     cid, reply = chat(app_client, "DLV100004", tms_key, "tomorrow evening", "yes", "STOP")
     assert "unsubscribe" in reply and conv(cid).state == "RESOLVED" and "OPTED_OUT" in events(cid)
-    assert say(app_client, cid, "make it monday") == [] and len(writes(tms_key)) == 1 and "WROTE_AFTER_STOP" in events(cid)
+    assert say(app_client, cid, "make it monday") == [] and "WROTE_AFTER_STOP" in events(cid)
+    assert [w["action"] for w in writes(tms_key)] == ["reattempt", "opt_out"]
 
 
 def test_stop_counts_for_one_tms_account_only(app_client):
@@ -351,8 +420,9 @@ def test_stop_counts_for_one_tms_account_only(app_client):
 
 def test_abuse_closes_politely(app_client, tms_key):
     cid, reply = chat(app_client, "DLV100000", tms_key, "tum log chutiya ho")
-    assert "sorry" in reply.lower() and conv(cid).state == "CLOSED_ABUSE" and conv(cid).needs_attention
+    assert "sorry" in reply.lower() and "TEAM" in reply and conv(cid).state == "CLOSED_ABUSE" and writes(tms_key) == []
     assert say(app_client, cid, "hello") == []
+    assert "team" in "".join(say(app_client, cid, "TEAM")) and conv(cid).attention_reason == "HUMAN_REQUESTED"
     assert "Delivery" in "".join(say(app_client, cid, "ok sorry, deliver tomorrow morning"))
 
 

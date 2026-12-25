@@ -24,8 +24,12 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def now_ist() -> datetime:
+    return datetime.now(IST)
+
+
 def today_ist() -> date:
-    return datetime.now(IST).date()
+    return now_ist().date()
 
 
 def normalize_url(url: str) -> str:

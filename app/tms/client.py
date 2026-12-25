@@ -11,12 +11,13 @@ import logging
 import random
 import threading
 import time
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
 
 import httpx
 
 from app.config import settings
 from app.security import tenant_ref
+from app.tms import demo
 from app.tms.ratelimit import get_limiter
 
 log = logging.getLogger("tms")
@@ -25,13 +26,13 @@ RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 
 class TMSError(Exception):
-    def __init__(self, message: str, status: int | None = None, body: Any = None, retry_after: float | None = None):
+    def __init__(self, message: str, status: int | None = None, retry_after: float | None = None, code: str = ""):
         super().__init__(message)
-        self.status, self.body, self.retry_after = status, body, retry_after
+        self.status, self.retry_after, self.code = status, retry_after, code
 
 
 class TMSPermanentError(TMSError):
-    """4xx: our request is wrong. Sending it again will not help."""
+    """4xx: the TMS refuses this request, e.g. code SUNDAY, BAD_DATE, NOT_SERVICEABLE, OPTED_OUT. Sending it again won't help."""
 
 
 class TMSUnavailable(TMSError):
@@ -108,6 +109,16 @@ def backoff_delay(attempt: int, base: float = 0.5, cap: float = 8.0) -> float:
     return random.uniform(0, min(cap, base * (2 ** min(attempt, 10))))
 
 
+def _refused(method: str, path: str, resp: httpx.Response) -> TMSPermanentError:
+    """The TMS explains a 4xx like this: {"error": {"code": "SUNDAY", "message": "No deliveries on Sunday"}}"""
+    try:
+        error = resp.json()["error"]
+        code, message = error["code"], error["message"]
+    except (ValueError, KeyError, TypeError):
+        code, message = "", resp.text[:200]
+    return TMSPermanentError(f"{method} {path} -> {resp.status_code} {code} {message}".strip(), resp.status_code, code=code)
+
+
 def _retry_after(resp: httpx.Response) -> float | None:
     try:
         return min(max(float(resp.headers["retry-after"]), 0.0), 60.0)
@@ -121,6 +132,8 @@ class TMSClient:
                  sleep: Callable[[float], None] | None = None, recorder: Callable[..., None] | None = None):
         self.api_key = api_key
         self.key_ref = tenant_ref(api_key)
+        if http is None and base_url is None and demo.is_demo(api_key):
+            http = demo.http()
         self.http = http or http_factory(base_url or settings.tms_base_url)
         self.limiter = get_limiter(self.key_ref, rpm or settings.tms_rpm)
         self.breaker = get_breaker(self.key_ref)
@@ -133,7 +146,7 @@ class TMSClient:
         return 90.0 if self.give_up_at is None else self.give_up_at - time.monotonic()
 
     def _headers(self, idempotency_key: str | None) -> dict:
-        h = {"X-API-Key": self.api_key, "Authorization": f"Bearer {self.api_key}", "Accept": "application/json",
+        h = {"Authorization": f"Bearer {self.api_key}", "Accept": "application/json",
              "Cache-Control": "no-cache"}  # the sandbox sits behind a CDN, and an old copy of a shipment would mislead us
         if idempotency_key:
             h["Idempotency-Key"] = idempotency_key
@@ -180,7 +193,7 @@ class TMSClient:
             try:
                 resp = self._send("GET", path, params=params, attempt=attempt)
                 if 400 <= resp.status_code < 500 and resp.status_code != 429:
-                    raise TMSPermanentError(f"GET {path} -> {resp.status_code}", resp.status_code, resp.text[:500])
+                    raise _refused("GET", path, resp)
                 if resp.status_code not in RETRYABLE_STATUS:
                     return self._json(resp)
                 last_error = f"HTTP {resp.status_code}"
@@ -195,50 +208,25 @@ class TMSClient:
             self.sleep(pause)
         raise TMSUnavailable(f"GET {path} failed after {attempt + 1} attempts: {last_error}")
 
-    def paginate(self, path: str, params: dict | None = None, page_size: int = 100, start_cursor: str | None = None,
-                 on_page: Callable[[str | None], None] | None = None) -> Iterator[dict]:
-        """Yield items across pages, for cursor-style and page-number-style APIs.
-
-        `on_page(next_cursor)` runs after each page, so the caller can save its place.
-        """
-        from app.tms import adapter  # local import: adapter imports this module
-        cursor, page = start_cursor, 1
-        for _ in range(10_000):
-            q = {"limit": page_size, **(params or {})}
-            if cursor is not None:
-                q[adapter.CURSOR_PARAM] = cursor
-            else:
-                q["page"] = page
-            items, next_cursor, has_more = adapter.parse_page(self.get(path, q), page)
-            yield from items
-            if on_page:
-                on_page(next_cursor)
-            if next_cursor is not None and next_cursor != cursor:
-                cursor = next_cursor
-            elif has_more and items:
-                page += 1
-            else:
-                return
-
     # ------------------------------------------------------------------ writes
-    def write(self, method: str, path: str, body: dict, idempotency_key: str) -> Any:
+    def write(self, path: str, body: dict, idempotency_key: str) -> Any:
         """Send one write, once. What the caller learns:
         returned -> it worked | TMSPermanentError -> refused | TMSUnavailable -> not processed | AmbiguousWrite -> unknown
         """
         try:
-            resp = self._send(method, path, body=body, idem=idempotency_key)
+            resp = self._send("POST", path, body=body, idem=idempotency_key)
         except httpx.HTTPError as e:
-            raise AmbiguousWrite(f"{method} {path}: {type(e).__name__}")
+            raise AmbiguousWrite(f"POST {path}: {type(e).__name__}")
         if resp.status_code == 429:
-            raise TMSUnavailable(f"{method} {path} -> 429", 429, retry_after=_retry_after(resp))
-        if resp.status_code >= 500 or resp.status_code == 409:  # 409: "already exists" may be our own lost write
-            raise AmbiguousWrite(f"{method} {path} -> {resp.status_code}", resp.status_code)
+            raise TMSUnavailable(f"POST {path} -> 429", 429, retry_after=_retry_after(resp))
+        if resp.status_code >= 500:
+            raise AmbiguousWrite(f"POST {path} -> {resp.status_code}", resp.status_code)
         if resp.status_code >= 400:
-            raise TMSPermanentError(f"{method} {path} -> {resp.status_code}", resp.status_code, resp.text[:500])
+            raise _refused("POST", path, resp)
         try:
             return self._json(resp)
         except ValueError:
-            raise AmbiguousWrite(f"{method} {path} -> {resp.status_code} with an unreadable body")
+            raise AmbiguousWrite(f"POST {path} -> {resp.status_code} with an unreadable body")
 
 
 def record_call_to_db(**kw):

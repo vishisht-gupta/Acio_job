@@ -19,10 +19,9 @@ from app import brands, db, outbox, timeline
 from app.agent import orchestrator
 from app.config import settings
 from app.db import IST, utcnow
-from app.models import (CLOSED_NO_REPLY, OPEN_STATES, WRITING_BACK, Conversation, IngestCheckpoint, NdrEvent, Outcome,
-                        OutboxItem, Shipment)
+from app.models import CLOSED_NO_REPLY, OPEN_STATES, WRITING_BACK, Conversation, NdrEvent, Outcome, OutboxItem, Shipment
 from app.security import decrypt, tenant_ref
-from app.tms import adapter
+from app.tms import adapter, demo
 from app.tms.client import TMSClient, TMSError, record_call_to_db
 
 log = logging.getLogger("jobs")
@@ -83,7 +82,7 @@ def finish_writes(s, limit: int = 20) -> int:
         try:
             status = outbox.dispatch_outcome(s, outcome_id, client_for(conv), deadline_s=5)
             s.refresh(conv)
-            if status != "pending" and conv.state == WRITING_BACK:
+            if status != "pending" and conv.state == WRITING_BACK and outcome.type != "OPTED_OUT":
                 orchestrator.finalize(s, conv, s.get(Shipment, conv.shipment_id), outcome, status)
                 done += 1
             s.commit()
@@ -105,7 +104,7 @@ def _silent():
 
 
 def reminders(s, force: bool = False) -> int:
-    """One reminder, then close quietly. _take() checks every condition again, so a customer who answers at
+    """One reminder, then the desk takes over: "We don't spam." _take() checks every condition again, so a customer who answers at
     this very moment, or a second worker, can't cause a wrong or double reminder."""
     now, sent = utcnow(), 0
     if next_allowed(now) > now and not force:
@@ -121,10 +120,21 @@ def reminders(s, force: bool = False) -> int:
         s.commit()
     for conv in s.execute(select(Conversation).where(_silent(), Conversation.reminder_count >= 1,
                                                      Conversation.last_outbound_at <= close_before)).scalars().all():
-        if _take(s, conv, _silent(), state=CLOSED_NO_REPLY):
+        if _take(s, conv, _silent(), state=CLOSED_NO_REPLY, needs_attention=True, attention_reason="NO_REPLY"):
             timeline.add(s, conv.shipment_id, conv.id, "CLOSED_NO_REPLY")
         s.commit()
     return sent
+
+
+def hand_over(s) -> int:
+    """New address or online payment, but nobody has agreed on a day. In the TMS such a case stays open, so the desk gets it."""
+    count = 0
+    for conv in s.execute(select(Conversation).where(Conversation.desk_at <= utcnow())).scalars().all():
+        if _take(s, conv, Conversation.desk_at.is_not(None), desk_at=None, needs_attention=True, attention_reason="NO_DAY_AGREED"):
+            timeline.add(s, conv.shipment_id, conv.id, "NO_DAY_AGREED")
+            count += 1
+        s.commit()
+    return count
 
 
 def _not_called():
@@ -158,9 +168,10 @@ def ingest_event(s, api_key: str, ev: dict, client: TMSClient | None = None) -> 
     if s.scalar(select(Conversation.id).where(Conversation.dedupe_key == f"{ref}:{ev['event_id']}")):
         return False
     s.commit()
-    shipment = adapter.get_shipment(client or TMSClient(api_key, recorder=record_call_to_db), ev["awb"])
+    raw = adapter.get_shipment(client or TMSClient(api_key, recorder=record_call_to_db), ev["awb"])  # opted out in the meantime?
+    shipment = adapter.normalize_shipment(raw, ev)
     now = utcnow()
-    wait_until = next_allowed(now)
+    wait_until = now if demo.is_demo(api_key) else next_allowed(now)  # a demo parcel wakes nobody up
     try:
         conv, _ = orchestrator.start_conversation(s, tenant_ref=ref, tms_key=api_key, shipment=shipment, event=ev,
                                                   send_after=wait_until if wait_until > now else None)
@@ -170,37 +181,35 @@ def ingest_event(s, api_key: str, ev: dict, client: TMSClient | None = None) -> 
         return False
 
 
-def poll_ndr_events(s, api_key: str | None = None, max_new: int | None = None) -> int | None:
-    """Read new NDR events page by page and remember where we stopped. -> how many were new, None = never poll again"""
-    api_key = api_key or settings.tms_api_key
+def poll_ndr_events(s, api_key: str | None = None) -> int | None:
+    """Open a chat for every NDR event we haven't seen. -> how many were new, None = never poll again"""
+    api_key = api_key or demo.console_key()
     if not api_key:
         return None
-    ref = tenant_ref(api_key)
-    max_new = settings.poll_max_new if max_new is None else max_new
-    if settings.poll_max_total:  # demo cap: don't turn all 2,000 sandbox events into chats
-        seen = s.scalar(select(func.count()).select_from(NdrEvent).where(NdrEvent.tenant_ref == ref))
-        if seen >= settings.poll_max_total:
-            return None
-        max_new = min(max_new, settings.poll_max_total - seen)
-    checkpoint = s.get(IngestCheckpoint, ref)
-    cursor = checkpoint.cursor if checkpoint else None
-    s.commit()
-
-    def save_place(next_cursor):  # only called when every event of the page has been handled
-        with db.SessionLocal() as s2:
-            s2.merge(IngestCheckpoint(tenant_ref=ref, cursor=next_cursor or cursor))
-            s2.commit()
-
-    created = 0
-    client = TMSClient(api_key, recorder=record_call_to_db)
+    ref, seen = tenant_ref(api_key), select(func.count()).select_from(NdrEvent)
+    limit = demo.CHATS if demo.is_demo(api_key) else settings.poll_max_total
+    room = limit - s.scalar(seen.where(NdrEvent.tenant_ref == ref)) if limit else 10_000
+    if room <= 0:
+        return None
+    known = lambda event_ids: set(s.scalars(select(NdrEvent.event_id).where(NdrEvent.tenant_ref == ref, NdrEvent.event_id.in_(event_ids))))
+    created, client = 0, TMSClient(api_key, recorder=record_call_to_db)
     try:
-        for ev in adapter.list_ndr_events(client, start_cursor=cursor, on_page=save_place):
+        # the oldest first: if we are interrupted, the next round finds the rest at the end of the list
+        for ev in adapter.new_ndr_events(client, known, limit=room):
             created += ingest_event(s, api_key, ev, client)
-            if created >= max_new:
-                break
     except TMSError as e:
         log.warning("polling stopped early: %s", e)
     return created
+
+
+def connect_webhook() -> None:
+    """Tell the TMS where to report new failed deliveries. It sends no header we could check, so the secret is in the address."""
+    if settings.tms_api_key and settings.webhook_secret and settings.public_base_url.startswith("https"):
+        url = f"{settings.public_base_url}/api/webhooks/ndr?secret={settings.webhook_secret}"
+        try:
+            adapter.register_webhook(TMSClient(settings.tms_api_key, recorder=record_call_to_db), url)
+        except TMSError as e:
+            log.warning("the webhook is not connected, polling has to do: %s", e)
 
 
 # --------------------------------------------------------------------------- the thread
@@ -213,12 +222,12 @@ def wake() -> None:
     _bell.set()
 
 
-def tick(force_reminders: bool = False) -> dict:
+def tick(force_reminders: bool = False, poll_now: bool = False) -> dict:
     """Do everything that is due now. The console can call it too."""
     with db.SessionLocal() as s:
         result = {"openings_sent": send_openings(s), "writes_finished": finish_writes(s), "reminders_sent": reminders(s, force_reminders),
-                  "calls_started": voice_calls(s)}
-        if settings.poll_enabled and time.monotonic() >= _next_poll[0]:
+                  "calls_started": voice_calls(s), "for_the_desk": hand_over(s)}
+        if settings.poll_enabled and (poll_now or time.monotonic() >= _next_poll[0]):
             new = poll_ndr_events(s)
             result["ndr_events_new"] = new or 0
             _next_poll[0] = float("inf") if new is None else time.monotonic() + settings.poll_interval
@@ -230,6 +239,7 @@ def seconds_until_due(s) -> float:
     now = utcnow()
     first = [
         s.scalar(select(func.min(Conversation.send_after))),
+        s.scalar(select(func.min(Conversation.desk_at))),
         s.scalar(select(func.min(OutboxItem.next_attempt_at)).where(OutboxItem.status == "pending")),
         s.scalar(select(func.min(OutboxItem.locked_until)).where(OutboxItem.status == "in_flight")),
     ]
@@ -252,6 +262,7 @@ class Scheduler(threading.Thread):
         self.stopping = False
 
     def run(self):
+        connect_webhook()
         while not self.stopping:
             try:
                 tick()

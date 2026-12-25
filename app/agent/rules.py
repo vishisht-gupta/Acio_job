@@ -18,7 +18,7 @@ from datetime import date
 from app.agent import lang
 from app.agent import lexicon as lx
 from app.agent.address import (NOT_THIS_PIN, PHONE_RE, PINCODE_RE, REST_IS_RIGHT, clean_address, find_landmark, is_fragment,
-                               leads_somewhere, looks_like_address, merged)
+                               leads_somewhere, looks_like_address, merged, wrong_pincode)
 from app.agent.when import ANY, Hit, find_days, find_times, reject
 from app.agent.words import LEX, Words, covered, match_any, normalize, normalize_digits
 
@@ -117,6 +117,9 @@ def understand(text: str, today: date, awaiting: str | None = None, planned: dat
     _greeting(ws, n)                               # first: "good morning" is not a delivery time
     if not ws.w:
         return n
+    if _off_topic(ws):
+        _stop_and_abuse(raw, ws, n, talks_delivery=False)
+        return n
     is_address = _numbers(raw, ws, n, today, awaiting)    # before days: "12/4 Nehru Street" is not the 12th of April
     hits = _days_and_times(ws, n, today, awaiting, is_address, planned)
     _notes(ws, n)
@@ -145,6 +148,12 @@ def _greeting(ws: Words, n: Nlu) -> None:
     n.thanks = len(ws.w) <= 4 and ws.has("THANKS")
 
 
+def _off_topic(ws: Words) -> bool:
+    """ "What is the cricket score today?" But not "I was in a movie. Can you come tomorrow?"."""
+    asks = ws.asked | {ws.clause[a] for a, _ in ws.find("ASKING")} | ({ws.clause[0]} if ws.w[0] in lx.ASKS_FIRST else set())
+    return any(ws.clause[a] in asks for a, _ in ws.find("OFF_TOPIC")) and not any(ws.has(name) for name in ("SEND_IT", "COME", "ORDER_WORD", "ADDRESS_HINTS"))
+
+
 def _numbers(raw: str, ws: Words, n: Nlu, today: date, awaiting: str | None) -> bool:
     """Phone number and pincode. -> does the message look like an address?"""
     if m := PHONE_RE.search(ws.text):
@@ -157,7 +166,10 @@ def _numbers(raw: str, ws: Words, n: Nlu, today: date, awaiting: str | None) -> 
     elif awaiting == "pincode" and (bad := re.search(r"(?<!\d)\d{4,8}(?!\d)", text)):
         n.pincode = bad.group(0)  # wrong length: keep it, the agent will say that it isn't right
     n.same_pincode = awaiting == "pincode" and not n.pincode and ws.has("SAME_PINCODE")
-    return looks_like_address(raw, ws, today)
+    is_address = looks_like_address(raw, ws, today)
+    if not n.pincode and (is_address or awaiting == "address"):
+        n.pincode = wrong_pincode(text)
+    return is_address
 
 
 def _days_and_times(ws: Words, n: Nlu, today: date, awaiting: str | None, is_address: bool, planned: date | None) -> list[Hit]:
@@ -190,11 +202,17 @@ def _days_and_times(ws: Words, n: Nlu, today: date, awaiting: str | None, is_add
     else:
         n.window_rejected = bool(no_times)
         n.window_any = awaiting == "window" and len(ws.w) <= 2 and ws.has("ANY_SHORT")
-    if not found and any(not ws.negated(h, 3) for h in ws.find("AT_HOME") + ws.find("SEND_IT")) and ws.has("NOW"):
+    if not found and any(not ws.negated(h, 3) for h in ws.find("AT_HOME") + _send_it(ws)) and ws.has("NOW"):
         n.date_today = True  # "send it now", "right now I am home"
     several = len({h.value for h in days}) > 1 or len({h.value for h in times}) > 1
     n.unsure = several or (n.date_rejected and len(ws.w) > 6)
     return hits
+
+
+def _send_it(ws: Words) -> list[tuple[int, int]]:
+    """Every "send it" that means the parcel, and not "send me the payment link"."""
+    link = {ws.clause[a] for a, _ in ws.find("LINK_WORD")}
+    return [h for h in ws.find("SEND_IT") if ws.clause[h[0]] not in link]
 
 
 def _only_the_wanted(ws: Words, days: list[Hit]) -> list[Hit]:
@@ -233,15 +251,19 @@ MASKED_ABUSE = re.compile(r"\b(?:f[*@#$!]+(?:u|c|k|ck)*(?:ing)?|f[u*]c?k\w*|sh[*
                           r"|m[*@]+d\w*|b[*@]+nch\w*|b[*@]stard\w*|[bm]\.\s?c\.)(?!\w)", re.I)
 
 
+NO_MORE = re.compile(r"\b(?:don'?t|do not|never|stop|quit)\s+(?:(?:ever|even|keep)\s+)?(?:text|messag|msg|sms|whatsapp|writ|contact|spam)"
+                     r"|\b(?:don'?t|do not|never|stop|quit)\s+(?:(?:ever|even|keep)\s+)?send\w*\s+(?:\w+\s+){0,4}(?:text|messag|msg|sms|whatsapp)", re.I)
+
+
 def _stop_and_abuse(raw: str, ws: Words, n: Nlu, talks_delivery: bool) -> None:
     about_parcel = {"order", "delivery", "parcel", "near", "opp", "ke", "paas", "pass", "ऑर्डर", "ஆர்டர்"} & set(ws.w)
     command = ws.has("STOP") and len(ws.w) <= 4 and not about_parcel and not ws.has("ADDRESS_HINTS")
     no_messages = not talks_delivery and any(  # a word for "message" close to "stop", "don't" or "not wanted"
         abs(a - b) <= 6 for a, _ in ws.find("MESSAGE_WORD") for b, _ in ws.find("STOP_WORD") + [h for h in ws.find("NOT_WANTED") if ws.w[h[0]] != "no"])
     no_calls = ws.has("STOP_CALLS") and not (talks_delivery or n.call_first or ws.has("SEND_IT") or ws.has("YES"))
-    n.stop = (command or no_messages or no_calls or ws.has("STOP_PHRASES")) and not ws.has("NOT_STOP")
     short_word = ws.has("ABUSE_SHORT") and (len(ws.w) <= 2 or n.language == "hinglish")
     n.abuse = not ws.has("ADDRESS_HINTS") and (ws.has("ABUSE") or short_word or bool(MASKED_ABUSE.search(raw)))
+    n.stop = (command or no_messages or no_calls or ws.has("STOP_PHRASES") or bool(NO_MORE.search(ws.text)) or (ws.has("DISTURB") and not n.abuse)) and not ws.has("NOT_STOP")
 
 
 def _wishes(ws: Words, n: Nlu, hits: list[Hit], awaiting: str | None) -> None:
@@ -281,7 +303,7 @@ def _wishes(ws: Words, n: Nlu, hits: list[Hit], awaiting: str | None) -> None:
         n.refuse = n.not_ordered = False
     n.damaged = bool(ws.said("DAMAGED"))
     n.pickup = ws.has("PICKUP")
-    n.send_it = bool(ws.said("SEND_IT")) and not (n.refuse or n.not_ordered or n.received)
+    n.send_it = any(not ws.negated(h) for h in _send_it(ws)) and not (n.refuse or n.not_ordered or n.received)
 
 
 def _about_the_parcel(w: list[str], end: int) -> bool:
@@ -300,9 +322,10 @@ def _money(ws: Words, n: Nlu, awaiting: str | None) -> None:
     missing = [i for i in range(len(w)) if ws.follows(i, "CASH_MISSING")]
     n.no_cash = not (n.refund_q or n.says_paid or pays_cash) and (
         ws.has("NO_CASH") or any(i != j and abs(i - j) <= 4 and ws.clause[i] == ws.clause[j] for i in cash for j in missing))
-    n.want_prepaid = not n.says_paid and any(not ws.negated(h, 2, lx.NOT_BEFORE + ["no"])
-                                             and not {"order", "ordered", "mangaya"} & set(w[h[1]:h[1] + 2])  # "I ordered it online"
-                                             for h in ws.find("PREPAID"))
+    # "I don't want to pay online", but not "I don't have cash can I pay online"
+    turned_down = lambda h: ws.negated(h, 2, ["no"]) or ws.negated(h, 2 if set(cash) & set(range(h[0] - 4, h[0])) else 4)
+    online = [h for h in ws.find("PREPAID") if not turned_down(h) and not lx.NOT_A_PAYMENT & set(w[h[1]:h[1] + 2])]
+    n.want_prepaid = not n.says_paid and bool(online or (awaiting == "prepaid_offer" and ws.has("LINK_WORD")))
     if awaiting == "prepaid_offer" and pays_cash and not n.want_prepaid:
         n.no = True
 

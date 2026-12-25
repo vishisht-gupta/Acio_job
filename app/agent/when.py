@@ -75,14 +75,14 @@ def find_days(ws: Words, today: date, awaiting: str | None, numeric: bool, plann
                 add(_next(day, month, today), i, i + n)
 
     for i, tok in enumerate(w):
-        # "2 din baad", "after 2 days", "in two days", "2 நாள் கழித்து"
+        # "2 din baad", "after 2 days", "two days from now", "2 நாள் கழித்து"
         n = _number(tok)
         if n and i + 1 < len(w) and ws.follows(i + 1, "DAY_UNIT"):
             j = i + 2 + (1 if i + 2 < len(w) and w[i + 2] in ("ke", "के") else 0)
             later = ws.follows(j, "LATER")
             first = i - 1 if i and w[i - 1] in ("in", "after", "within") else i
             if later or first < i:
-                add(today + timedelta(days=n), first, j + (1 if later else 0))
+                add(today + timedelta(days=n), first, j + later)
         # "25 dec", "dec 25", "25th", "25 tarikh", "25ஆம் தேதி"
         m = ORDINAL.match(tok)
         day = int(m.group(1)) if m else (int(tok) if tok.isdigit() and len(tok) <= 2 else None)
@@ -200,18 +200,18 @@ def find_times(ws: Words, awaiting: str | None, numeric: bool, taken: set[int]) 
         return hits
     in_words = {ws.clause[h.start]: h for h in hits}
 
-    def add(value, m, after=False):
+    def add(value, m):
         a = ws.index(m.start())
         word = in_words.get(ws.clause[a])
-        if word and after and (word.value, value) == ("afternoon", "evening"):
-            word.value = value  # "after 4 in the afternoon"
+        if word and (word.value, value) == ("afternoon", "evening"):
+            word.value = value  # "after 4 in the afternoon", "late afternoon around 5"
         elif not word and a not in taken:  # "subah 7 baje": the word is clearer than the number
             hits.append(Hit("time", value or "out", a, ws.index(m.end() - 1) + 1))
 
     ranges = []
     for m in RANGE.finditer(ws.text):
         a, b, unit_a, unit_b = int(m.group(1)), int(m.group(3)), m.group(2), m.group(4)
-        between = ws.text[:m.start()].rstrip().endswith(("between", "from"))
+        between = ws.text[:m.start()].rstrip().endswith(("between", "from")) or ws.text[m.end():].lstrip().startswith(lx.BETWEEN)
         if not (1 <= a <= 12 and 1 <= b <= 12) or not (unit_a or unit_b or between or awaiting == "window"):
             continue
         ranges.append(m.span())
@@ -233,7 +233,7 @@ def find_times(ws: Words, awaiting: str | None, numeric: bool, taken: set[int]) 
         elif rel in BEFORE or post in BEFORE:
             add(_window_before(h24), m)
         elif rel in AFTER or post in AFTER:
-            add(_window_after(h24), m, after=True)
+            add(_window_after(h24), m)
         else:
             add(_window_at(h24), m)
     return hits
@@ -250,7 +250,8 @@ def reject(ws: Words, hits: list[Hit]) -> None:
             continue
         lo, hi = idx[0], idx[-1] + 1
         may_be_past = any(ws.w[h.start] in ("kal", "कल", "parso", "परसों", "परसो") for h in here if h.kind == "day")
-        if any(ws.follows(k, "YESTERDAY") for k in range(lo, hi)) or (may_be_past and any(ws.follows(k, "PAST") for k in range(lo, hi))):
+        past = [k for k in range(lo, hi) if ws.follows(k, "PAST") and ws.w[k - 1] not in lx.SAID]  # not "maine kaha tha parso lana"
+        if any(ws.follows(k, "YESTERDAY") for k in range(lo, hi)) or (may_be_past and past):
             for h in here:
                 hits.remove(h)  # "kal koi nahi aaya tha": yesterday
             continue

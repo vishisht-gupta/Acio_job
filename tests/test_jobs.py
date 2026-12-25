@@ -9,9 +9,9 @@ from sqlalchemy import event
 from app import db, jobs
 from app.config import settings
 from app.db import utcnow
-from app.models import Brand, Conversation
+from app.models import Brand, Conversation, Shipment
 from app.security import chat_token
-from app.tms import adapter
+from app.tms import adapter, demo
 from app.tms.client import TMSClient
 from mock_tms import app as mock
 from tests.helpers import chat, conv, events, say, start, writes
@@ -32,7 +32,21 @@ def test_one_reminder_then_close(app_client, tms_key):
     silent_for(cid, 25)
     jobs.tick()
     assert conv(cid).state == "CLOSED_NO_REPLY" and events(cid).count("REMINDER_SENT") == 1
+    assert conv(cid).needs_attention and conv(cid).attention_reason == "NO_REPLY"  # now it is the desk's turn
     assert "YES" in "".join(say(app_client, cid, "tomorrow evening please"))  # a late answer reopens the chat
+
+
+def test_no_day_agreed_goes_to_the_desk(app_client, tms_key):
+    """The address is fixed, "how about tomorrow?" got no answer. The TMS keeps such a case open, so a person has to see it."""
+    fixed, _ = chat(app_client, "DLV100001", tms_key, "Flat 9, Lake Road, Adyar 600020", "yes")
+    booked, _ = chat(app_client, "DLV100005", tms_key, "Flat 9, Lake Road, Adyar 600020", "yes", "yes")
+    with db.SessionLocal() as s:
+        assert jobs.tick()["for_the_desk"] == 0 and 0 < jobs.seconds_until_due(s) <= settings.close_after_seconds
+        for c in s.query(Conversation).filter(Conversation.desk_at.is_not(None)):
+            c.desk_at -= timedelta(hours=3)
+        s.commit()
+    assert [jobs.tick()["for_the_desk"] for _ in range(2)] == [1, 0]
+    assert conv(fixed).attention_reason == "NO_DAY_AGREED" and conv(fixed).state == "RESOLVED" and not conv(booked).needs_attention
 
 
 def test_two_workers_send_one_reminder(app_client, tms_key, monkeypatch):
@@ -59,8 +73,12 @@ def test_no_reminder_after_an_answer_or_stop(app_client, tms_key):
 
 def test_stop_in_one_chat_silences_the_others(app_client, tms_key):
     other, _ = start(app_client, "DLV100004", tms_key)
+    t = mock.tenants[tms_key]
+    t.add({**t.events[4], "ndr_id": "NDR-9", "awb": "DLV9"})  # the same customer has another parcel
+    second_parcel, _ = start(app_client, "DLV9", tms_key)
     chat(app_client, "DLV100004", tms_key, "STOP")
-    assert conv(other).state == "OPTED_OUT"
+    assert conv(other).state == conv(second_parcel).state == "OPTED_OUT"
+    assert sorted(w["awb"] for w in writes(tms_key)) == ["DLV100004", "DLV9"]  # the TMS knows it for both
     with db.SessionLocal() as s:  # even if a chat were still open, the opt-out list is checked before every message
         s.get(Conversation, other).state = "AWAITING_REPLY"
         s.commit()
@@ -75,7 +93,7 @@ def ring_after_the_reminder(app_client, hook):
     app_client.post("/api/webhooks/ndr", json=EVENT, headers=hook)
     with db.SessionLocal() as s:
         cid = s.query(Conversation).one().id
-    for hours in (5, 5):
+    for hours in (1.1, 1.1):
         silent_for(cid, hours), jobs.tick()
     return cid, f"/api/chat/{chat_token(cid)}"
 
@@ -129,7 +147,7 @@ def test_event_at_night_waits_for_the_morning(monkeypatch):
     morning = utcnow() + timedelta(hours=8)
     monkeypatch.setattr(jobs, "next_allowed", lambda now: max(now, morning))
     with db.SessionLocal() as s:
-        ev = adapter.normalize_event({"event_id": "N1", "awb": "DLV100000", "reason_code": "CUSTOMER_UNREACHABLE"})
+        ev = adapter.normalize_event({"ndr_id": "N1", "awb": "DLV100000", "reason_code": "CUSTOMER_NOT_REACHABLE"})
         assert jobs.ingest_event(s, "sk_night", ev)
         c = s.query(Conversation).one()
         assert "MSG_OUT" not in events(c.id) and jobs.tick()["openings_sent"] == 0
@@ -178,14 +196,39 @@ def hook(monkeypatch):
     return {"X-Webhook-Secret": "s3cret"}
 
 
-EVENT = {"event_id": "NDR-00001", "awb": "DLV100000", "reason_code": "CUSTOMER_UNREACHABLE"}
+EVENT = {"event": "ndr.created", "data": {"ndr_id": "NDR-00001", "awb": "DLV100000", "customer": {"name": "Somebody Else"}}}
 
 
 def test_webhook_opens_one_chat_per_event(app_client, hook):
     assert app_client.post("/api/webhooks/ndr", json=EVENT).status_code == 401
-    assert app_client.post("/api/webhooks/ndr", json=EVENT, headers=hook).json()["created"] == 1
-    assert app_client.post("/api/webhooks/ndr", json={"events": [EVENT]}, headers=hook).json() == {"created": 0, "duplicates": 1, "errors": []}
+    assert app_client.post("/api/webhooks/ndr?secret=wrong", json=EVENT).status_code == 401
+    assert app_client.post("/api/webhooks/ndr?secret=s3cret", json=EVENT).json()["created"] == 1  # the TMS sends no header, only calls the address
+    assert app_client.post("/api/webhooks/ndr", json=[EVENT["data"], {"awb": "NOPE"}], headers=hook).json()["duplicates"] == 1
     assert app_client.post("/api/webhooks/ndr", json=["nonsense"], headers=hook).status_code == 422
+    with db.SessionLocal() as s:
+        assert [x.customer_name for x in s.query(Shipment)] == ["Rahul Sharma"]  # from the TMS, not from what the caller says
+
+
+def test_the_app_tells_the_tms_where_to_call(monkeypatch, hook):
+    calls = []
+    with monkeypatch.context() as m:
+        m.setattr(adapter, "register_webhook", lambda client, url: calls.append(url))
+        jobs.connect_webhook()
+        assert calls == []  # not on a computer that nobody can reach
+        m.setattr(settings, "public_base_url", "https://my-app.onrender.com")
+        jobs.connect_webhook()
+    assert calls == ["https://my-app.onrender.com/api/webhooks/ndr?secret=s3cret"]
+    adapter.register_webhook(TMSClient("sk_hook"), calls[0])  # and the TMS accepts it
+
+
+def test_what_the_webhook_drops_the_poll_finds(app_client, hook, monkeypatch):
+    monkeypatch.setattr(settings, "poll_max_total", 0)
+    mock.tenants["sk_hook"].events = mock.tenants["sk_hook"].events[:5]
+    with db.SessionLocal() as s:
+        assert jobs.poll_ndr_events(s) == 5
+        mock.tenants["sk_hook"].events += mock._seed()[5:8]  # three new ones. The webhook brings only the last
+        app_client.post("/api/webhooks/ndr", json={"awb": "DLV100007"}, headers=hook)
+        assert jobs.poll_ndr_events(s) == 2 and s.query(Conversation).count() == 8
 
 
 def test_the_same_event_twice_at_the_same_moment(app_client, hook):
@@ -194,7 +237,7 @@ def test_the_same_event_twice_at_the_same_moment(app_client, hook):
     gate, results = threading.Barrier(4), []
 
     def deliver():
-        ev = adapter.normalize_event(EVENT)
+        ev = adapter.normalize_event(EVENT["data"])
         client = TMSClient("sk_hook", recorder=record_call_to_db)
         gate.wait()
         with db.SessionLocal() as s:
@@ -213,16 +256,35 @@ def test_webhook_is_off_without_a_secret(app_client, monkeypatch):
 
 def test_next_failed_attempt_replaces_the_old_chat(app_client, hook):
     app_client.post("/api/webhooks/ndr", json=EVENT, headers=hook)
-    app_client.post("/api/webhooks/ndr", json={**EVENT, "event_id": "NDR-2", "attempt_no": 2}, headers=hook)
+    t = mock.tenants["sk_hook"]
+    t.events.append({**t.events[0], "ndr_id": "NDR-2", "attempt_no": 2})
+    app_client.post("/api/webhooks/ndr", json=EVENT, headers=hook)
     with db.SessionLocal() as s:
         assert sorted(c.state for c in s.query(Conversation)) == ["AWAITING_REPLY", "SUPERSEDED"]
 
 
-def test_polling_resumes_and_stops_at_the_cap(monkeypatch):
+def test_polling_stops_at_the_cap(monkeypatch):
     monkeypatch.setattr(settings, "poll_max_total", 7)
     with db.SessionLocal() as s:
-        assert [jobs.poll_ndr_events(s, "sk_poll", max_new=5) for _ in range(3)] == [5, 2, None]  # None: never poll again
+        assert [jobs.poll_ndr_events(s, "sk_poll") for _ in range(2)] == [7, None]  # None: never poll again
         assert s.query(Conversation).count() == 7
+
+
+def test_opted_out_in_the_tms_is_never_written_to(monkeypatch):
+    adapter.write_action(TMSClient("sk_poll"), "opt_out", "DLV100071", {}, "k1")
+    monkeypatch.setattr(settings, "poll_max_total", 2)
+    with db.SessionLocal() as s:
+        jobs.poll_ndr_events(s, "sk_poll")
+        assert {c.awb: "MSG_OUT" in events(c.id) for c in s.query(Conversation)} == {"DLV100071": False, "DLV100070": True}
+
+
+def test_without_a_sandbox_key_the_demo_tms_fills_the_console(monkeypatch):
+    monkeypatch.setattr(jobs, "next_allowed", lambda now: now + timedelta(hours=8))  # even at night
+    with db.SessionLocal() as s:
+        assert jobs.poll_ndr_events(s) is None
+        monkeypatch.setattr(settings, "demo_tms", True)
+        assert [jobs.poll_ndr_events(s) for _ in range(2)] == [demo.CHATS, None]
+        assert all("MSG_OUT" in events(c.id) for c in s.query(Conversation))
 
 
 def test_polling_through_random_errors_misses_nothing(monkeypatch):
@@ -232,8 +294,8 @@ def test_polling_through_random_errors_misses_nothing(monkeypatch):
         for _ in range(30):
             from app.tms.client import reset_breakers
             reset_breakers()
-            jobs.poll_ndr_events(s, "sk_poll", max_new=1000)
-        assert s.query(Conversation).count() == 60
+            jobs.poll_ndr_events(s, "sk_poll")
+        assert s.query(Conversation).count() == 72
 
 
 def test_parallel_starts_for_a_brand_nobody_has_seen(tms_key):
@@ -242,8 +304,9 @@ def test_parallel_starts_for_a_brand_nobody_has_seen(tms_key):
     errors, gate = [], threading.Barrier(4)
 
     def go(i):
-        shp = adapter.get_shipment(TMSClient(tms_key), "DLV100004") | {"brand_id": "brand-new"}
-        ev = adapter.normalize_event({"event_id": f"E{i}", "awb": "DLV100004", "reason_code": "X"})
+        shp, _ = adapter.get_ndr_for_awb(TMSClient(tms_key), "DLV100004")
+        shp["brand_id"] = "brand-new"
+        ev = adapter.normalize_event({"ndr_id": f"E{i}", "awb": "DLV100004", "reason_code": "X"})
         gate.wait()
         try:
             with db.SessionLocal() as s:

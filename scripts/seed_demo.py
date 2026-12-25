@@ -16,11 +16,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import httpx
 
 SCRIPTS = {  # what this kind of customer writes. An empty list = never answers.
-    "UNREACHABLE": [["kal shaam 6 baje ke baad", "haan"], ["Nobody came to my house!", "tomorrow", "between 2 and 4", "yes"], [],
-                    ["நாளை மாலை வாங்க", "ஆம்"], ["Will I get a discount?", "ok, Saturday morning then", "yes"], ["STOP"]],
-    "ADDRESS": [["Flat 12, Green Residency, 2nd Main Road, near City Mall, pincode {pin}", "yes"], ["address is correct, please call me before coming", "tomorrow evening", "yes"], []],
+    "UNREACHABLE": [["kal shaam 6 baje ke baad", "haan"], [], ["Nobody came to my house!", "tomorrow", "between 2 and 4", "yes"],
+                    ["நாளை மாலை வாங்க", "ஆம்"], ["Will I get a discount?", "ok, day after tomorrow in the morning then", "yes"]],
+    "ADDRESS": [["எண் 12, பாரதி தெரு, {pin}, விநாயகர் கோயில் அருகில்", "ஆம்", "ஆம்"], ["Flat 12, Green Residency, 2nd Main Road, near City Mall, pincode {pin}", "yes"],
+                ["address is correct, please call me before coming", "tomorrow evening", "yes"], []],
     "NOT_ORDERED": [["मैंने यह ऑर्डर नहीं किया", "हाँ"], ["haan wife ne order kiya tha, kal shaam bhej do", "haan"]],
-    "REFUSED": [["I didn't have cash", "tomorrow morning", "yes"], ["எனக்கு இந்த ஆர்டர் வேண்டாம்", "ஆம்"], ["I want to talk to a real person"]],
+    "REFUSED": [["I was in a meeting", "tomorrow morning", "yes"], ["எனக்கு இந்த ஆர்டர் வேண்டாம்", "ஆம்"], ["I want to talk to a real person"]],
+    "NO_CASH": [["ऑनलाइन कर दूंगा, लिंक भेजिए", "हाँ", "हाँ"], ["mujhe kisi insaan se baat karni hai"], ["I will keep the cash ready, come tomorrow evening", "yes"]],
+    "LATER": [["day after tomorrow in the evening", "yes"], ["STOP"], ["parso subah", "haan"]],
     "OTHER": [["tomorrow evening please", "yes"], []],
 }
 

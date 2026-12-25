@@ -23,7 +23,7 @@
   <header class="top">
     <h1>NDR Rescue</h1>
     <p id="tms" class="tms"></p>
-    <form id="startForm"><input id="startAwb" placeholder="AWB number" aria-label="AWB number" required><button>Start chat</button></form>
+    <form id="startForm"><input id="startAwb" list="awbs" placeholder="AWB number" aria-label="AWB number" autocomplete="off" required><datalist id="awbs"></datalist><button>Start chat</button></form>
     <button id="sync" title="Read new failed deliveries, finish waiting TMS writes, send what is due">Sync now</button>
     <button id="remind" title="Don't wait for the reminder time">Send reminders now</button>
     <button id="brands">Brands</button>
@@ -73,7 +73,6 @@
     </fieldset>
     <label>If unsure, write in <select name="default_language"><option value="en">English</option><option value="hinglish">Hinglish</option><option value="hi">Hindi</option><option value="ta">Tamil</option></select></label>
     <label>Time we suggest <select name="default_window"><option value="morning">Morning</option><option value="afternoon">Afternoon</option><option value="evening">Evening</option></select></label>
-    <label>Book up to <input type="number" name="max_reschedule_days" min="1" max="14"> days ahead</label>
     <p id="brandMessage" role="status"></p>
     <footer><button type="submit" class="primary">Save brand</button><button type="button" id="brandClose">Close</button></footer>
   </form>

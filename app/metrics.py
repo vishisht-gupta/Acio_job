@@ -8,8 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import utcnow
-from app.models import (CLOSED_ABUSE, RESOLVED, RTO_CONFIRMED, SUPERSEDED, Conversation, LlmCall, Message, OutboxItem, TimelineEvent,
-                        TmsCall)
+from app.models import CLOSED_ABUSE, RTO_CONFIRMED, SUPERSEDED, Conversation, LlmCall, Message, OutboxItem, TimelineEvent, TmsCall
 from app.tms.client import any_breaker_open
 
 RESCUE_TYPES = {"REATTEMPT_SCHEDULED", "ADDRESS_UPDATED", "PREPAID_SWITCH"}
@@ -31,9 +30,9 @@ def compute(s: Session) -> dict:
 
     contacted = [x for x in chats if sent.get(x.id) and x.state != SUPERSEDED]  # a newer chat about the same parcel counts instead
     replied = [x for x in contacted if received.get(x.id)]
-    resolved = [x for x in chats if x.state in (RESOLVED, RTO_CONFIRMED)]
-    rescued = {x.id for x in chats if x.state == RESOLVED and x.outcome_type in RESCUE_TYPES}
-    minutes = sorted((x.resolved_at - x.created_at).total_seconds() / 60 for x in resolved if x.resolved_at)
+    resolved = [x for x in chats if x.resolved_at and x.state != SUPERSEDED]  # something is in the TMS, even if we are talking about the day now
+    rescued = {x.id for x in resolved if x.outcome_type in RESCUE_TYPES}
+    minutes = sorted((x.resolved_at - x.created_at).total_seconds() / 60 for x in resolved)
 
     tms_calls = s.scalar(select(func.count()).select_from(TmsCall).where(TmsCall.created_at > utcnow() - timedelta(seconds=60)))
     llm_cost = s.scalar(select(func.coalesce(func.sum(LlmCall.cost_inr), 0.0))) or 0.0

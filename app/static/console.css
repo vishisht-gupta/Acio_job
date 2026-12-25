@@ -74,6 +74,13 @@ aside { display: flex; flex-direction: column; min-height: 0; background: var(--
 
 .detail { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; }
 .empty { margin: auto; color: var(--quiet); padding: 24px; }
+.try { margin: auto; max-width: 470px; padding: 24px; display: grid; gap: 8px; }
+.try h2 { font-size: 26px; }
+.try p { margin: 0 0 8px; }
+.try form { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.try select { flex: 1; }
+.try button { text-align: left; padding: 9px 14px; }
+.try b { display: block; font: 700 17px var(--print); letter-spacing: .04em; }
 .label { background: var(--paper); border-bottom: 2px solid var(--ink); display: flex; flex-wrap: wrap; }
 .label > div { padding: 9px 16px; border-right: 1px solid var(--ink); }
 .label .awb { font: 700 21px/1.1 var(--print); letter-spacing: .04em; }

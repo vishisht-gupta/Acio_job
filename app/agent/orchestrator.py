@@ -29,7 +29,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app import brands, outbox, timeline
-from app.agent import nlu, pincode, rules, safety
+from app.agent import days, nlu, pincode, rules, safety
 from app.agent.pii import Vault
 from app.agent.templates import fmt_date, fmt_window, render
 from app.config import settings
@@ -44,24 +44,27 @@ log = logging.getLogger("agent")
 ClientFactory = Callable[[Conversation], TMSClient]
 
 # --------------------------------------------------------------------------- one playbook per failure reason
-CATEGORY_KEYWORDS = [
-    ("NOT_ORDERED", ["not ordered", "did not order", "didnt order", "not placed", "fake order", "no order"]),
-    ("ADDRESS", ["address", "addr", "location", "not found", "incomplete", "wrong pin", "pincode", "landmark", "unlocatable", "untraceable"]),
-    ("REFUSED", ["refus", "reject", "declin", "cancel", "cod not ready", "cash not", "no cash", "not accept", "doesn't want", "does not want", "denied"]),
-    ("UNREACHABLE", ["unreach", "not reachable", "not available", "unavailable", "phone", "switched off", "no response", "door locked",
-                     "premises closed", "not at home", "no answer", "not responding", "busy", "out of station"]),
+CATEGORY_KEYWORDS = [  # looked up in "reason code + courier's remark". The first one that fits wins
+    ("NOT_ORDERED", ["not ordered", "did not order", "not placed", "fake order"]),  # code CUSTOMER_REFUSED, only the remark tells
+    ("NO_CASH", ["cod not ready", "cash"]),
+    ("LATER", ["future delivery", "come later", "reschedul"]),
+    ("ADDRESS", ["address", "pincode", "landmark", "locate"]),
+    ("REFUSED", ["refus", "reject", "declin", "cancel"]),
+    ("UNREACHABLE", ["unreach", "not reachable", "not available", "switched off", "no answer", "no response", "not at home", "door locked"]),
 ]
 OPENING = {  # reason -> (first message, the question in it, what we already know)
     "UNREACHABLE": ("open_unreachable", "date", {"goal": "deliver"}),
     "ADDRESS": ("open_address", "address", {"goal": "deliver", "fix_address": True}),
+    "NO_CASH": ("open_no_cash", "prepaid_offer", {"goal": "deliver"}),
+    "LATER": ("open_later", "date", {"goal": "deliver"}),
     "NOT_ORDERED": ("open_not_ordered", "not_ordered_check", {}),
     "REFUSED": ("open_refused", "refusal_reason", {}),
     "OTHER": ("open_other", "date", {"goal": "deliver"}),
 }
-TAMIL_STATES = {"tamil nadu", "tamilnadu", "tn", "puducherry", "pondicherry"}
-HINDI_STATES = {"uttar pradesh", "up", "bihar", "madhya pradesh", "mp", "rajasthan", "delhi", "haryana", "uttarakhand", "jharkhand",
-                "chhattisgarh", "himachal pradesh"}
-LANG_ALIASES = {"english": "en", "en": "en", "hindi": "hi", "hi": "hi", "hinglish": "hinglish", "tamil": "ta", "ta": "ta"}
+NEEDS = {"ADDRESS": "address_update", "NO_CASH": "prepaid_switch"}  # without this permission, the brand gets the general opening
+# The TMS knows the language of about 7 in 10 customers. For the others the pincode has to do. The desk told us: Tamil Nadu
+# writes Tamil, the north writes Hindi in English letters, and older customers in UP and Bihar use the Hindi script.
+LANGUAGE_BY_PINCODE = [("ta", range(60, 65)), ("hi", [*range(20, 29), *range(80, 86)]), ("hinglish", [*range(11, 20), *range(30, 35), 40, *range(45, 50)])]
 NAME_FALLBACK = {"en": "there", "hinglish": "ji", "hi": "जी", "ta": "நண்பரே"}
 EMOJI = re.compile("(?:[\u2700-\u27bf\U0001F300-\U0001FAFF]\ufe0f?) ?")
 CALL_NOTE = "Customer asks: please call before coming."
@@ -80,10 +83,10 @@ def categorize(reason_code: str | None, reason_text: str | None) -> str:
 
 
 def initial_language(shp: Shipment, cfg: dict) -> str:
-    state = str(shp.state or "").strip().lower()
-    lang = LANG_ALIASES.get(str(shp.preferred_language or "").strip().lower()) or \
-        ("ta" if state in TAMIL_STATES else "hinglish" if state in HINDI_STATES else cfg["default_language"])
-    return lang if lang in cfg["languages"] else cfg["default_language"]
+    """For the first message. After that we follow the language the customer writes in."""
+    region = int((shp.pincode or "0")[:2])
+    guess = next((lang for lang, regions in LANGUAGE_BY_PINCODE if region in regions), None)
+    return next((lang for lang in (shp.preferred_language, guess) if lang in cfg["languages"]), cfg["default_language"])
 
 
 # --------------------------------------------------------------------------- sending
@@ -95,8 +98,8 @@ def plan_lines(conv: Conversation, shp: Shipment, values: dict, asking: bool) ->
     """The lines inside "confirm" and "done". They list exactly what build_actions() writes."""
     sl = conv.slots or {}
     pays_cash = is_cod(shp) and shp.cod_amount and not sl.get("prepaid")
-    lines = [("line_slot", True), ("line_address", sl.get("fix_address")), ("line_landmark", sl.get("landmark")),
-             ("line_prepaid", sl.get("prepaid")), ("line_alt_phone", sl.get("alt_phone")),
+    lines = [("line_slot", sl.get("date")), ("line_address", sl.get("fix_address")), ("line_landmark", sl.get("landmark")),
+             ("line_prepaid" if asking else "line_payment_link", sl.get("prepaid")), ("line_alt_phone", sl.get("alt_phone")),
              ("line_leave_cash" if pays_cash else "line_leave_with", sl.get("leave_with")), ("line_note", sl.get("call_first"))]
     if asking:
         lines += [("line_far", moves_far(sl, shp)),
@@ -105,17 +108,19 @@ def plan_lines(conv: Conversation, shp: Shipment, values: dict, asking: bool) ->
 
 
 def template_values(conv: Conversation, shp: Shipment, cfg: dict) -> dict:
-    lang, sl, today = conv.language, conv.slots or {}, today_ist()
+    lang, sl = conv.language, conv.slots or {}
     pin, place, old_place = sl.get("pincode", ""), pincode.place(sl.get("pincode")), pincode.place(shp.pincode)
-    phone = sl.get("alt_phone", "")
+    phone, amount = sl.get("alt_phone", ""), int(shp.cod_amount or 0)
+    order = [shp.item, f"COD ₹{amount}" if is_cod(shp) and amount else None]
     return {
         "name": (shp.customer_name or "").split()[0] if (shp.customer_name or "").strip() else NAME_FALLBACK[lang],
-        "brand": cfg["display_name"], "order_ref": shp.order_ref or shp.awb,
-        "amount": int(shp.cod_amount or 0), "amount_text": f" (COD ₹{int(shp.cod_amount)})" if is_cod(shp) and shp.cod_amount else "",
-        "min_date": fmt_date(today + timedelta(days=1), lang), "max_date": fmt_date(today + timedelta(days=cfg["max_reschedule_days"]), lang),
+        "brand": cfg["display_name"], "order_ref": shp.awb,
+        "amount": amount, "amount_text": f" ({', '.join(filter(None, order))})" if any(order) else "",
+        "payment_link": (shp.raw or {}).get("payment_link") or "",
+        "min_date": fmt_date(days.next_day(), lang), "days": " / ".join(fmt_date(d, lang) for d in days.possible_days()),
         "address": sl.get("address_line", ""), "landmark": sl.get("landmark", ""), "part": sl.get("address_part", ""),
         "pincode": pin, "place": place or pin, "pincode_place": f"{pin} ({place})" if place else pin,
-        "old_place": f"{old_place} ({shp.pincode})" if old_place else shp.pincode or "",
+        "old_place": f"{old_place or shp.city} ({shp.pincode})",
         "alt_phone": f"{phone[:5]} {phone[5:]}", "leave_with": sl.get("leave_with", ""),
         "date": fmt_date(sl["date"], lang) if sl.get("date") else "", "window": fmt_window(sl["window"], lang) if sl.get("window") else "",
     }
@@ -126,7 +131,7 @@ def moves_far(sl: dict, shp: Shipment) -> bool:
 
 
 def is_cod(shp: Shipment) -> bool:
-    return str(shp.payment_mode or "COD").upper() not in ("PREPAID", "ONLINE", "PAID")
+    return shp.payment_mode == "COD"  # else PREPAID, or PREPAID_PENDING until the customer has used the payment link
 
 
 def send(s: Session, conv: Conversation, shp: Shipment, key: str, **extra) -> str | None:
@@ -157,7 +162,7 @@ def upsert_shipment(s: Session, tenant_ref: str, shp: dict, ev: dict) -> tuple[S
     brands.get_config(s, brand_id, shp.get("brand_name"))
     insert_ignore(s, Shipment, id=sid, tenant_ref=tenant_ref, awb=awb, brand_id=brand_id)
     row = s.get(Shipment, sid)
-    for field in ("order_ref", "customer_name", "phone", "pincode", "city", "state", "cod_amount", "payment_mode", "raw"):
+    for field in ("item", "customer_name", "phone", "pincode", "city", "cod_amount", "payment_mode", "raw"):
         setattr(row, field, shp.get(field))
     row.brand_id, row.address, row.preferred_language = brand_id, shp.get("address") or {}, shp.get("language")
     row.phone_hash, row.fetched_at = phone_hash(shp.get("phone")), utcnow()
@@ -172,25 +177,28 @@ def upsert_shipment(s: Session, tenant_ref: str, shp: dict, ev: dict) -> tuple[S
 
 def start_conversation(s: Session, *, tenant_ref: str, tms_key: str | None, shipment: dict, event: dict, force_new: bool = False,
                        channel: str = "webchat", send_after: datetime | None = None) -> tuple[Conversation | None, list[str]]:
-    """-> (conversation, messages). (None, []) if this event already has a chat; `force_new` skips that check."""
+    """-> (conversation, messages). (None, []) if this event already has a chat; with `force_new` it gets another one."""
     shp, ev = upsert_shipment(s, tenant_ref, shipment, event)
-    if not force_new and s.scalar(select(Conversation.id).where(Conversation.dedupe_key == ev.id)):
+    has_a_chat = s.scalar(select(Conversation.id).where(Conversation.dedupe_key == ev.id))
+    if has_a_chat and not force_new:
         return None, []
     if channel != "eval":  # a new failed attempt, or ops start again: older chats about this parcel are out of date
         s.execute(update(Conversation).where(Conversation.shipment_id == shp.id, Conversation.state.in_(OPEN_STATES)).values(state=SUPERSEDED))
     cfg = brands.get_config(s, shp.brand_id)
     category = categorize(ev.reason_code, ev.reason_text)
-    if category == "ADDRESS" and "address_update" not in cfg["allowed_actions"]:
+    if category in NEEDS and NEEDS[category] not in cfg["allowed_actions"]:
         category = "OTHER"  # don't ask for an address we may not change
     key, awaiting, known = OPENING[category]
     conv = Conversation(tenant_ref=tenant_ref, shipment_id=shp.id, awb=shp.awb, ndr_event_id=ev.id, brand_id=shp.brand_id,
-                        dedupe_key=None if force_new else ev.id,
+                        dedupe_key=None if has_a_chat or channel == "eval" else ev.id,
                         reason_category=category, state=AWAITING_REPLY, mode="agent", language=initial_language(shp, cfg), version=1,
                         slots={"awaiting": awaiting, **known}, channel=channel, send_after=send_after,
                         tms_key_enc=encrypt(tms_key) if tms_key else None)
     s.add(conv)
     s.flush()
     timeline.add(s, shp.id, conv.id, "CONVERSATION_STARTED", category=category, language=conv.language, channel=channel)
+    if shipment.get("opted_out"):  # they said STOP somewhere else, and the TMS knows
+        remember_opt_out(s, shp)
     if is_opted_out(s, shp):
         conv.state, conv.send_after = OPTED_OUT, None
         timeline.add(s, shp.id, conv.id, "SEND_SKIPPED_OPTED_OUT", template=key)
@@ -255,8 +263,7 @@ class Turn:
         self.cfg = brands.get_config(s, conv.brand_id)
         self.slots = dict(conv.slots or {})
         self.out: list[str] = []
-        self.first_day = today_ist() + timedelta(days=1)
-        self.last_day = today_ist() + timedelta(days=self.cfg["max_reschedule_days"])
+        self.wants_money = False  # "give me a discount and I'll take it"
 
     def allowed(self, action: str) -> bool:
         return action in self.cfg["allowed_actions"]
@@ -320,7 +327,7 @@ def understand(t: Turn, text: str) -> rules.Nlu:
     n = rules.understand(text, today, awaiting, date.fromisoformat(day) if day else None, t.slots.get("address_line"))
     calls_so_far = t.slots.get("llm_calls", 0)
     if nlu.models() and nlu.should_ask(n, text, awaiting, calls_so_far):
-        masked = Vault(known_names=[t.shp.customer_name or ""], codes=[t.shp.awb, t.shp.order_ref or ""]).mask(text)
+        masked = Vault(known_names=[t.shp.customer_name or ""], codes=[t.shp.awb]).mask(text)
         t.s.commit()  # don't keep a database connection while the model thinks
         answer, calls = nlu.ask(masked, today, t.conv.reason_category, awaiting)
         t.slots["llm_calls"] = calls_so_far + len(calls)
@@ -357,8 +364,8 @@ def step(t: Turn, n: rules.Nlu) -> None:
         return t.say("received_noted")
 
     awaiting, before = sl.get("awaiting"), facts(sl)
-    if sl.get("date") and sl["date"] < t.first_day.isoformat():  # a late YES to yesterday's plan
-        sl["date"] = t.first_day.isoformat()
+    if sl.get("date") and sl.get("window") not in [None, *days.times_left(date.fromisoformat(sl["date"]))]:  # a late YES to yesterday's plan
+        sl["date"] = days.next_day().isoformat()
         t.say("today_not_possible")
     answer_questions(t, n)
     if n.later:  # "busy now, will tell you later": no pressure, the reminder comes by itself
@@ -410,23 +417,38 @@ def wants_delivery(n: rules.Nlu) -> bool:
 
 def opt_out(t: Turn, n: rules.Nlu | None = None) -> None:
     """STOP: remember the phone number, and end every open chat with this customer, not only this one."""
+    if t.s.scalar(select(Outcome.id).where(Outcome.conversation_id == t.conv.id, Outcome.type == "OPTED_OUT")):
+        return  # they say it again: nothing left to do, and nothing to answer
     if n and (n.refuse or n.not_ordered):  # "don't write to me again, just send it back"
         t.flag("RETURN_NEEDS_A_PERSON")
-    if t.shp.phone_hash:
-        insert_ignore(t.s, OptOut, tenant_ref=t.shp.tenant_ref, phone_hash=t.shp.phone_hash, awb=t.shp.awb)
-        parcels = select(Shipment.id).where(Shipment.tenant_ref == t.shp.tenant_ref, Shipment.phone_hash == t.shp.phone_hash)
-        t.s.execute(update(Conversation).where(Conversation.shipment_id.in_(parcels), Conversation.id != t.conv.id,
-                                               Conversation.state.in_(OPEN_STATES)).values(state=OPTED_OUT, send_after=None))
+    remember_opt_out(t.s, t.shp)
     t.log("OPTED_OUT")
     if t.conv.state not in (WRITING_BACK, RESOLVED, RTO_CONFIRMED):  # what is agreed stays agreed, and stays a rescue
         t.move(OPTED_OUT, None)
     t.say("stopped")
+    parcels = select(Shipment.id).where(Shipment.tenant_ref == t.shp.tenant_ref, Shipment.phone_hash == t.shp.phone_hash)
+    others = t.s.execute(select(Conversation).where(Conversation.shipment_id.in_(parcels), Conversation.id != t.conv.id,
+                                                    Conversation.state.in_(OPEN_STATES))).scalars().all() if t.shp.phone_hash else []
+    for conv in others:
+        conv.state, conv.send_after = OPTED_OUT, None
+    for conv in {c.shipment_id: c for c in [*others, t.conv]}.values():  # the TMS wants to know it for every parcel
+        outcome = Outcome(conversation_id=conv.id, type="OPTED_OUT", version=conv.version)
+        t.s.add(outcome)
+        t.s.flush()
+        outbox.enqueue(t.s, conv, outcome, [("opt_out", {})])
+        send_to_tms(t, outcome)
+
+
+def remember_opt_out(s: Session, shp: Shipment) -> None:
+    if shp.phone_hash:
+        insert_ignore(s, OptOut, tenant_ref=shp.tenant_ref, phone_hash=shp.phone_hash, awb=shp.awb)
 
 
 def reopen(t: Turn, n: rules.Nlu) -> bool:
     """A message in a chat that had ended. True = go on with the normal flow."""
     conv, sl = t.conv, t.slots
-    change = wants_change(n) or any([n.refuse, n.not_ordered, n.no_cash, n.pincode, n.change])
+    offered = conv.state == RESOLVED and sl.get("awaiting") == "confirm"  # address or payment are done, "how about tomorrow?" is still open
+    change = wants_change(n) or any([n.refuse, n.not_ordered, n.no_cash, n.pincode, n.change]) or (offered and (n.yes or n.no or n.send_it))
     if conv.state == WRITING_BACK:  # the last write isn't settled: we can't take a change now, but a person will see it
         if change or n.note():
             t.flag("CHANGE_DURING_WRITE")
@@ -440,7 +462,7 @@ def reopen(t: Turn, n: rules.Nlu) -> bool:
         elif conv.state == RTO_CONFIRMED and wants_delivery(n):
             change = True
         elif not t.out:
-            t.say("welcome" if n.thanks or n.yes or n.received else "already_done" if conv.state == RESOLVED else "already_rto")
+            t.say("welcome" if n.thanks or n.yes or n.received else "already_rto" if conv.state == RTO_CONFIRMED else "propose_slot" if offered else "already_done")
         if not change:
             return False
     if conv.state == RTO_CONFIRMED:
@@ -450,21 +472,25 @@ def reopen(t: Turn, n: rules.Nlu) -> bool:
             t.say("human_handoff")
         return False
     if conv.state == RESOLVED:
-        conv.version += 1  # a new decision gets its own idempotency keys
+        conv.version, conv.desk_at = conv.version + 1, None  # a new decision gets its own idempotency keys
         sl.update(goal="deliver", fix_address=False, prepaid=False, flexible=False, picky=False)
-    if conv.state == CLOSED_ABUSE and (n.abuse or not n.actionable()):
+        if offered and n.no and not (wants_change(n) or n.refuse or n.not_ordered):  # "how about tomorrow evening?" "no"
+            sl.update(date=None, window=None, picky=True)
+            return not t.ask("date", "ask_date")
+    if conv.state == CLOSED_ABUSE and (n.abuse or not (n.actionable() or n.human)):
         return False
     t.log("REOPENED", version=conv.version)
-    t.move(COLLECTING, sl.get("awaiting"))
+    t.move(CONFIRMING if offered else COLLECTING, sl.get("awaiting"))
     return True
 
 
 def answer_questions(t: Turn, n: rules.Nlu) -> None:
     """Short answers from the shipment itself. Never a word about refunds, except that we can't help with them."""
     if n.refund_q:
+        t.wants_money = True
         t.say("no_refunds")
     if n.ask_amount and not is_cod(t.shp):
-        t.say("answer_paid")
+        t.say("line_payment_link" if (t.shp.raw or {}).get("payment_link") else "answer_paid")
     elif n.ask_amount and t.shp.cod_amount:
         t.say("answer_amount")
     elif n.ask_who or n.ask_what or n.ask_amount:
@@ -508,7 +534,7 @@ def choose_goal(t: Turn, n: rules.Nlu) -> bool:
             return True
         sl["goal"] = "return"
         not_theirs = n.not_ordered or awaiting == "not_ordered_check"
-        sl.setdefault("return_reason", "not_ordered" if not_theirs else "damaged" if n.damaged else "customer_declined")
+        sl.setdefault("return_reason", "Customer did not order it" if not_theirs else "Parcel is damaged" if n.damaged else "Customer does not want it")
         return False
     if sl.get("goal") == "return" and (wants_delivery(n) or n.no):  # "no, don't cancel" / "deliver it tomorrow then"
         sl["goal"] = "deliver"
@@ -560,11 +586,20 @@ def store_answers(t: Turn, n: rules.Nlu) -> bool:
         return False
     if n.window:
         sl.update(window=n.window, proposed=False, picky=False)
-    if n.date and n.date <= t.last_day:
+    possible = days.possible_days()
+    if n.date and n.date.weekday() == 6:
+        sl.update(date=days.instead_of(n.date).isoformat(), picky=False)
+        t.say("no_sunday")
+    elif n.date in possible:
         sl.update(date=n.date.isoformat(), picky=False)
     if n.date_today:
-        sl["date"] = t.first_day.isoformat()
-        t.say("today_not_possible")
+        today = today_ist()
+        left = days.times_left(today) if today in possible else []
+        if left and sl.get("window") in [None, *left]:
+            sl.update(date=today.isoformat(), window=sl.get("window") or left[-1])
+        else:
+            sl["date"] = days.next_day().isoformat()
+            t.say("today_not_possible")
     not_that_day = n.date_rejected and (not sl.get("date") or date.fromisoformat(sl["date"]) in n.days_rejected)
     for gone, slot in ((not_that_day or n.change == "date", "date"), (n.window_rejected or n.change == "window", "window")):
         if gone:
@@ -578,7 +613,7 @@ def store_answers(t: Turn, n: rules.Nlu) -> bool:
         stop_asking(t)
     if sl.get("fix_address") and address_problem(t, n):
         return True
-    if n.date and n.date > t.last_day:
+    if n.date and n.date.weekday() != 6 and n.date not in possible:
         return t.ask("date", "date_too_far")
     return False
 
@@ -627,21 +662,22 @@ def address_problem(t: Turn, n: rules.Nlu) -> bool:
 
 
 def pincode_problem(t: Turn, pin: str) -> bool:
-    """Does it exist, and do we deliver there? True = we asked the customer about it."""
+    """Do we deliver there? The TMS knows, and it refuses an address with any other pincode. True = we asked again."""
     sl = t.slots
-    if not pincode.exists(pin):
-        if len(pin) != 6 or sl.get("odd_pincode") != pin:
-            sl["odd_pincode"] = pin
-            return t.ask("pincode", "bad_pincode")
-        t.flag("PINCODE_NOT_IN_DIRECTORY")  # the customer insists: a new pincode, or a typo. Ops look at it
+    if len(pin) != 6:
+        return t.ask("pincode", "bad_pincode")
     if pin != t.shp.pincode:
         t.s.commit()  # never wait for the TMS with an open transaction
         client = t.client_factory(t.conv)
-        client.give_up_at = time.monotonic() + 10  # no answer in 10 seconds: assume yes
-        if not pincode.serviceable(pin, client):
+        client.give_up_at = time.monotonic() + 10
+        served, known, insists = pincode.serviceable(pin, client), pincode.exists(pin), sl.get("odd_pincode") == pin
+        if not served and not known and not insists:  # India Post doesn't know it either: a typo?
+            sl["odd_pincode"] = pin
+            return t.ask("pincode", "bad_pincode")
+        if served is False:
             sl.pop("pincode", None)
             return t.ask("address", "not_serviceable", pincode=pin)
-    sl["pincode"] = pin
+    sl.update(pincode=pin, city=pincode.district(pin) if pincode.is_far(pin, t.shp.pincode) else None)
     return False
 
 
@@ -665,20 +701,26 @@ def missed(t: Turn) -> None:
 def next_question(t: Turn) -> None:
     """Ask for the next missing thing, or show the plan. What we can propose, we don't ask: every extra
     question loses customers, and they see and confirm the plan anyway."""
-    sl = t.slots
-    if sl.get("goal") is None:
-        first = {"NOT_ORDERED": ("not_ordered_check", "not_ordered_check")}.get(t.conv.reason_category, ("refusal_reason", "ask_refusal_reason"))
-        t.ask(*first)
+    sl, awaiting = t.slots, t.slots.get("awaiting")
+    if t.wants_money and awaiting in ("refusal_reason", "prepaid_offer") and not any(sl.get(k) for k in ("date", "window", "prepaid")) and sl.get("goal") != "return":
+        t.ask("refusal_reason", "deliver_or_return")  # "give me a discount and I'll take it": without one there are only these two ways
+    elif sl.get("goal") is None:
+        if t.conv.reason_category == "NOT_ORDERED":
+            t.ask("not_ordered_check", "not_ordered_check")
+        else:
+            t.ask("refusal_reason", "ask_refusal_reason")
     elif sl["goal"] == "return":
         t.show_plan("confirm_rto")
     elif sl.get("fix_address") and not sl.get("address_line"):
         t.ask("address", "ask_address")
     elif sl.get("fix_address") and not sl.get("pincode"):
         t.ask("pincode", "ask_pincode")
+    elif (sl.get("fix_address") or sl.get("prepaid")) and not (sl.get("date") or sl.get("window")):
+        t.show_plan("confirm")  # first the address or the payment. We talk about the day when that is done
     else:
         if not sl.get("picky"):
-            if not sl.get("date") and any(sl.get(k) for k in ("flexible", "fix_address", "prepaid", "window")):
-                sl["date"] = t.first_day.isoformat()
+            if not sl.get("date") and any(sl.get(k) for k in ("flexible", "window")):
+                sl["date"] = days.next_day().isoformat()
             if sl.get("date") and not sl.get("window"):
                 sl["window"], sl["proposed"] = t.cfg["default_window"], True
         if not sl.get("date"):
@@ -694,21 +736,21 @@ def build_actions(sl: dict) -> list[tuple[str, dict]]:
     """The TMS writes a YES stands for, in order: the address before the new attempt that needs it. The payment
     comes last: if that change fails, the new attempt is booked anyway and a person sorts out the payment."""
     if sl.get("goal") == "return":
-        return [("rto", {"reason": sl.get("return_reason", "customer_declined")})]
+        return [("rto", {"reason": sl.get("return_reason", "Customer does not want it")})]
+    actions = []
+    if sl.get("fix_address"):
+        actions.append(("address_update", {k: sl.get(k) for k in ("address_line", "pincode", "city", "landmark")}))
     notes = [CALL_NOTE] if sl.get("call_first") else []
-    if sl.get("prepaid"):
-        notes.append("Customer wants to pay online instead of cash.")
     if sl.get("alt_phone"):
         notes.append(f"New phone number: {sl['alt_phone']}.")
     if sl.get("leave_with"):
         notes.append(f"If nobody is there, hand it to: {sl['leave_with']}.")
     if sl.get("landmark") and not sl.get("fix_address"):
         notes.append(f"Landmark: {sl['landmark']}")
-    actions = [("reattempt", {"date": sl.get("date"), "window": sl.get("window"), **({"note": " ".join(notes)} if notes else {})})]
-    if sl.get("fix_address"):
-        actions.insert(0, ("address_update", {k: sl.get(k) for k in ("address_line", "pincode", "landmark")}))
+    if sl.get("date") and sl.get("window"):
+        actions.append(("reattempt", {"date": sl["date"], "window": sl["window"], **({"note": " ".join(notes)} if notes else {})}))
     if sl.get("prepaid"):
-        actions.append(("prepaid_switch", {"payment_mode": "PREPAID"}))
+        actions.append(("prepaid_switch", {}))
     return actions
 
 
@@ -738,14 +780,18 @@ def commit(t: Turn) -> None:
     t.log("OUTCOME_CONFIRMED", type=outcome.type, version=outcome.version, actions=[a for a, _ in actions])
     outbox.enqueue(s, conv, outcome, actions)
     t.move(WRITING_BACK, None)
-    s.commit()  # the decision and its writes are stored before we talk to the TMS
+    t.out += finalize(s, conv, t.shp, outcome, send_to_tms(t, outcome))
+
+
+def send_to_tms(t: Turn, outcome: Outcome) -> str:
+    """-> confirmed | failed | superseded | pending. The decision and its writes are stored before we talk to the TMS."""
+    t.s.commit()
     try:
-        status = outbox.dispatch_outcome(s, outcome.id, t.client_factory(conv), t.patience_s)
+        return outbox.dispatch_outcome(t.s, outcome.id, t.client_factory(t.conv), t.patience_s)
     except Exception:
         log.exception("write-back crashed; the scheduler will continue it")
-        s.rollback()
-        status = "pending"
-    t.out += finalize(s, conv, t.shp, outcome, status)
+        t.s.rollback()
+        return "pending"
 
 
 def finalize(s: Session, conv: Conversation, shp: Shipment, outcome: Outcome, status: str) -> list[str]:
@@ -771,6 +817,13 @@ def finalize(s: Session, conv: Conversation, shp: Shipment, outcome: Outcome, st
     conv.slots = {**(conv.slots or {}), "pending_told": False}
     timeline.add(s, shp.id, conv.id, "RESOLVED" if status == "confirmed" else "HANDED_TO_OPS", outcome=outcome.type)
     key = "writeback_failed" if status == "failed" else "done_rto" if returned else "done"
-    text = send(s, conv, shp, key)
+    texts = [send(s, conv, shp, key)]
+    sl = dict(conv.slots)
+    if status == "confirmed" and not returned and not sl.get("date"):  # the address or the payment is settled. Now the day
+        conv.desk_at = utcnow() + timedelta(seconds=settings.close_after_seconds)
+        sl.update(fix_address=False, prepaid=False, landmark=None, date=days.next_day().isoformat(),
+                  window=brands.get_config(s, conv.brand_id)["default_window"], proposed=True, awaiting="confirm")
+        conv.slots = {**sl, "shown": plan_id(sl)}
+        texts.append(send(s, conv, shp, "propose_slot"))
     s.commit()
-    return [text] if text else []
+    return [text for text in texts if text]
