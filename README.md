@@ -8,7 +8,7 @@ A cash-on-delivery parcel could not be delivered (an "NDR"). This agent writes t
 |---|---|
 | ![Tamil chat](docs/screenshots/chat.png) | ![Voice call](docs/screenshots/call.png) |
 
-**Live link:** _add your Render URL_ · **Architecture and trade-offs:** [ARCHITECTURE.md](ARCHITECTURE.md) · **Discovery note:** [docs/discovery.md](docs/discovery.md)
+**Live link:** https://dellivery-ndr-rescue-7wsm.onrender.com · **Architecture and trade-offs:** [ARCHITECTURE.md](ARCHITECTURE.md) · **Discovery note:** [docs/discovery.md](docs/discovery.md)
 
 **Test login** for `/console`: `ops@dellivery.test` / `rescue-demo-2026`. It is public on purpose: the console only holds sandbox and demo data. Please don't type real names or addresses.
 
