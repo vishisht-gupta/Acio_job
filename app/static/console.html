@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NDR Rescue ops console</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%2317212b'/><path d='M3 4v8M5 4v8M8 4v8M10 4v8M13 4v8' stroke='%23fff'/></svg>">
+<link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+<div id="login" class="login" hidden>
+  <form id="loginForm">
+    <h1>NDR Rescue</h1>
+    <p class="quiet">Failed deliveries, sorted out with the customer</p>
+    <label>Email <input id="user" value="ops@dellivery.test" autocomplete="username"></label>
+    <label>Password <input id="password" type="password" autocomplete="current-password"></label>
+    <button class="primary">Sign in</button>
+    <p id="loginError" class="error" role="alert"></p>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <header class="top">
+    <h1>NDR Rescue</h1>
+    <p id="tms" class="tms"></p>
+    <form id="startForm"><input id="startAwb" placeholder="AWB number" aria-label="AWB number" required><button>Start chat</button></form>
+    <button id="sync" title="Read new failed deliveries, finish waiting TMS writes, send what is due">Sync now</button>
+    <button id="remind" title="Don't wait for the reminder time">Send reminders now</button>
+    <button id="brands">Brands</button>
+    <button id="logout" class="plain">Log out</button>
+  </header>
+
+  <section class="board" aria-label="Results">
+    <dl id="figures"></dl>
+    <div id="bar" class="bar" role="img"></div>
+    <ul id="legend" class="legend"></ul>
+  </section>
+
+  <main>
+    <aside>
+      <div class="filters">
+        <input id="q" type="search" placeholder="Search AWB or name" aria-label="Search AWB or name">
+        <select id="fState" aria-label="State"><option value="">Every state</option></select>
+        <select id="fReason" aria-label="Reason"><option value="">Every reason</option></select>
+        <select id="fLang" aria-label="Language"><option value="">Every language</option></select>
+        <select id="fBrand" aria-label="Brand"><option value="">Every brand</option></select>
+        <select id="fDays" aria-label="Period"><option value="">Any time</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option></select>
+        <button id="fPerson" class="tape" aria-pressed="false">Needs a person <b id="personCount">0</b></button>
+      </div>
+      <div id="rows" class="rows"></div>
+    </aside>
+    <section id="detail" class="detail"><p class="empty">Pick a chat on the left, or start one with an AWB number.</p></section>
+  </main>
+</div>
+
+<dialog id="brandsDialog">
+  <form id="brandForm" method="dialog">
+    <h2>Brands</h2>
+    <label>Brand <select id="brandPick"></select></label>
+    <label>Tone <select name="tone"><option value="friendly">Friendly, with emoji</option><option value="formal">Formal, no emoji</option></select></label>
+    <fieldset><legend>The agent may</legend>
+      <label><input type="checkbox" name="allowed_actions" value="reattempt"> book a new delivery date</label>
+      <label><input type="checkbox" name="allowed_actions" value="address_update"> change the address</label>
+      <label><input type="checkbox" name="allowed_actions" value="prepaid_switch"> switch to online payment</label>
+      <label><input type="checkbox" name="allowed_actions" value="rto"> confirm a return</label>
+      <label><input type="checkbox" name="voice_call"> call customers who don't reply</label>
+    </fieldset>
+    <fieldset><legend>Languages</legend>
+      <label><input type="checkbox" name="languages" value="en"> English</label>
+      <label><input type="checkbox" name="languages" value="hinglish"> Hinglish</label>
+      <label><input type="checkbox" name="languages" value="hi"> Hindi</label>
+      <label><input type="checkbox" name="languages" value="ta"> Tamil</label>
+    </fieldset>
+    <label>If unsure, write in <select name="default_language"><option value="en">English</option><option value="hinglish">Hinglish</option><option value="hi">Hindi</option><option value="ta">Tamil</option></select></label>
+    <label>Time we suggest <select name="default_window"><option value="morning">Morning</option><option value="afternoon">Afternoon</option><option value="evening">Evening</option></select></label>
+    <label>Book up to <input type="number" name="max_reschedule_days" min="1" max="14"> days ahead</label>
+    <p id="brandMessage" role="status"></p>
+    <footer><button type="submit" class="primary">Save brand</button><button type="button" id="brandClose">Close</button></footer>
+  </form>
+</dialog>
+
+<script src="/static/console.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.env
+*.db
+*.db-journal
+.venv/
+venv/
+.pytest_cache/
+eval/report.json
+eval/report.md
+tms_report.txt

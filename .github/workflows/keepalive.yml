@@ -1,0 +1,13 @@
+# Backup for the uptime monitor (see README, Deploy). Free Render services sleep after 15 minutes without a
+# visit and need about a minute to wake up. GitHub often runs scheduled jobs late, so don't rely on this alone.
+# Set the repository variable LIVE_URL (Settings > Secrets and variables > Actions > Variables).
+name: keepalive
+on:
+  schedule: [{ cron: "*/10 * * * *" }]
+  workflow_dispatch:
+jobs:
+  ping:
+    if: vars.LIVE_URL != ''
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsS --retry 3 --max-time 90 "${{ vars.LIVE_URL }}/healthz"

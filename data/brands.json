@@ -1,0 +1,5 @@
+[
+  {"id": "default", "name": "Dellivery Store", "config": {}},
+  {"id": "acme-beauty", "name": "Acme Beauty", "config": {"tone": "friendly", "max_reschedule_days": 4}},
+  {"id": "urban-threads", "name": "Urban Threads", "config": {"tone": "formal", "allowed_actions": ["reattempt", "address_update", "rto"], "max_reschedule_days": 3}}
+]

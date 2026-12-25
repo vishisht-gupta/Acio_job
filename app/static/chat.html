@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delivery chat</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='8' fill='%23075e54'/><path d='M4 5h8v5H7l-3 2z' fill='%23fff'/></svg>">
+<link rel="stylesheet" href="/static/chat.css">
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="avatar"></div>
+    <div><b id="brand">Delivery assistant</b><small id="status">online</small></div>
+  </header>
+  <p class="note">Demo of a WhatsApp-style channel. Write in English, Hindi, Hinglish or Tamil. Send STOP to opt out.</p>
+  <div id="messages"></div>
+  <div id="replies" class="replies"></div>
+  <p id="typing" hidden>typing…</p>
+  <form id="form"><input id="text" autocomplete="off" placeholder="Type a message" aria-label="Message"><button aria-label="Send">➤</button></form>
+
+  <section id="call" class="call" aria-label="Voice call" hidden>
+    <div class="avatar"></div>
+    <h2></h2>
+    <p id="callStatus"></p>
+    <p id="caption" aria-live="polite"></p>
+    <div id="callReplies" class="replies"></div>
+    <form id="callForm"><input id="callText" autocomplete="off" placeholder="Or type your answer" aria-label="Your answer"><button aria-label="Send">➤</button></form>
+    <footer>
+      <button id="decline" class="red">Decline</button>
+      <button id="answer" class="green">Answer</button>
+      <button id="hangUp" class="red">End call</button>
+    </footer>
+  </section>
+</div>
+<script src="/static/chat.js"></script>
+<script src="/static/call.js"></script>
+</body>
+</html>

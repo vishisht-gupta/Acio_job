@@ -1,0 +1,4 @@
+# Pincodes we can't deliver to, one per line. Only used when the TMS can't tell us.
+# Two example entries (Lakshadweep islands). Replace them with the client's list.
+682555
+682559

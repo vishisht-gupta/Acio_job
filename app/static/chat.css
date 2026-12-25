@@ -1,0 +1,42 @@
+/* The customer's chat page, built to feel like WhatsApp. */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100dvh; display: flex; justify-content: center; background: #d9dbd5; color: #111b21;
+  font: 15px/1.4 "Segoe UI", -apple-system, Roboto, "Noto Sans", "Nirmala UI", "Noto Sans Tamil", "Noto Sans Devanagari", sans-serif; }
+.app { position: relative; width: 100%; max-width: 480px; display: flex; flex-direction: column; background: #efe7de; }
+header { background: #075e54; color: #fff; padding: 10px 16px; display: flex; align-items: center; gap: 12px; }
+header b, header small { display: block; }
+header small { opacity: .85; }
+.avatar { width: 38px; height: 38px; border-radius: 50%; background: #25d366; color: #fff; display: grid; place-items: center; font-weight: 700; }
+.note { margin: 0; padding: 6px 10px; text-align: center; font-size: 12px; color: #54656f; background: #fff7d6; }
+
+#messages { flex: 1; overflow-y: auto; padding: 14px 10px; display: flex; flex-direction: column; gap: 6px; }
+.bubble { max-width: 84%; padding: 6px 10px; border-radius: 0 8px 8px 8px; background: #fff; white-space: pre-wrap; overflow-wrap: anywhere; align-self: flex-start; }
+.bubble.mine { align-self: flex-end; background: #d9fdd3; border-radius: 8px 0 8px 8px; }
+.bubble small { float: right; margin: 6px 0 0 10px; font-size: 11px; color: #667781; }
+.bubble b { display: block; font-size: 12.5px; color: #8a5a00; }
+.replies { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px 8px; }
+.replies button { flex: 1; padding: 9px 12px; border: 0; border-radius: 8px; background: #fff; color: #00796b; font: inherit; font-weight: 600; cursor: pointer; }
+#typing { margin: 0 10px 8px; color: #54656f; }
+
+form { display: flex; gap: 8px; padding: 8px; background: #f0f2f5; }
+form input { flex: 1; min-width: 0; border: 0; border-radius: 22px; padding: 11px 16px; font: inherit; }
+form button { width: 46px; height: 46px; border: 0; border-radius: 50%; background: #00a884; color: #fff; font-size: 18px; cursor: pointer; }
+button:disabled { opacity: .5; }
+:focus-visible { outline: 3px solid #7fc7ff; outline-offset: 1px; }
+
+.call { position: absolute; inset: 0; background: #0b3b36; color: #fff; display: flex; flex-direction: column; align-items: center; padding: 40px 20px 26px; text-align: center; }
+.call .avatar { width: 92px; height: 92px; font-size: 38px; }
+.call h2 { margin: 14px 0 2px; }
+.call p { margin: 0; }
+#callStatus { color: #b9d8d3; }
+#caption { flex: 1; overflow-y: auto; margin: 20px 0 12px; font-size: 18px; white-space: pre-wrap; }
+.call .replies { padding: 0 0 10px; width: 100%; }
+.call form { width: 100%; background: none; padding: 0 0 18px; }
+.call footer { display: flex; gap: 16px; }
+.call footer button { padding: 13px 26px; border: 0; border-radius: 26px; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.red { background: #d93025; }
+.green { background: #1fa855; }
+.ringing .avatar { animation: ring 1.2s infinite; }
+@keyframes ring { 50% { box-shadow: 0 0 0 16px rgba(37, 211, 102, .25); } }
+@media (prefers-reduced-motion: reduce) { .ringing .avatar { animation: none; } }
